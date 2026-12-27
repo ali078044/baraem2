@@ -44,7 +44,7 @@ function sha256Fallback(str) {
 // (جديد) تعريف أسماء الصفحات لمطابقة الخادم
 const SHEETS = {
   USERS: 'المستخدمون',
-  GRADES: 'الدرجات_2025_2026',
+  GRADES: 'الدرجات',
   GRADES_ARCHIVE: 'أرشيف_الدرجات',
   ABSENCES: 'الغيابات',
   ANNOUNCEMENTS: 'الاخبار',
@@ -66,6 +66,11 @@ swalStyle.innerHTML = `
     .swal2-title { font-size: 1.5em !important; }
 `;
 document.head.appendChild(swalStyle);
+
+// كل نص يأتي من المستخدمين يمر من هنا قبل عرضه، فلا يعمل ككود في صفحة غيره
+function H(v) {
+    return String(v === null || v === undefined ? '' : v).replace(/[&<>"'`]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));
+}
 
 window.alert = function(message) {
     message = String(message == null ? '' : message);
@@ -124,7 +129,7 @@ async function callApi(action, payload = {}) {
         }
         if (!result.success) {
           console.error("API Error Response:", result.message, result.stack);
-          if (!['getWeeklySchedule', 'getExistingEvaluations', 'getUniqueClassesAndSubjects', 'getUserDetails', 'getSmartTimetableVersions', 'trackItemView', 'getNotifications', 'markNotificationsRead', 'registerPushToken', 'unregisterPushToken', 'logout', 'getMyFeatures', 'getMyGmail', 'sendGmailCode', 'verifyGmailCode', 'forgotPassword', 'resetPassword'].includes(action)) { 
+          if (!['login', 'submitGrades', 'getWeeklySchedule', 'getExistingEvaluations', 'getUniqueClassesAndSubjects', 'getUserDetails', 'getSmartTimetableVersions', 'trackItemView', 'getNotifications', 'markNotificationsRead', 'registerPushToken', 'unregisterPushToken', 'logout', 'getMyFeatures', 'getMyGmail', 'sendGmailCode', 'verifyGmailCode', 'forgotPassword', 'resetPassword'].includes(action)) { 
             alert(`خطأ من الخادم: ${result.message || 'حدث خطأ غير متوقع.'}`);
           }
         }
@@ -150,6 +155,17 @@ document.addEventListener('DOMContentLoaded', () => {
     else { handleLoginPage(); }
 });
 
+function chooseAccount(list, after) {
+    return new Promise(done => {
+        const box = document.createElement('div');
+        box.className = 'choose-acc';
+        box.innerHTML = '<b>أي حساب تفتح؟</b>' + list.map(a => `<button type="button" data-id="${H(a.userId)}">${H(a.name)}<small>${H(a.role)}</small></button>`).join('');
+        after.after(box);
+        box.onclick = e => { const b = e.target.closest('button'); if (b) { box.remove(); done(b.dataset.id); } };
+        box.querySelector('button').focus();
+    });
+}
+
 function handleLoginPage() {
     // (ميزة تذكرني): إذا كان المستخدم مسجلاً مسبقاً، سيتم توجيهه مباشرة للوحة دون الحاجة لكتابة الباسورد
     const savedUser = JSON.parse(localStorage.getItem('userData'));
@@ -172,13 +188,20 @@ function handleLoginPage() {
         const submitBtn = loginForm.querySelector('button[type="submit"]');
         const messageEl = document.getElementById('message');
         const setMsg = (t) => { messageEl.textContent = t; messageEl.style.color = t ? '#b3261e' : ''; };
-        if (!email || !password) { setMsg('اكتب البريد الإلكتروني وكلمة المرور.'); return; }
+        if (!email || !password) { setMsg('اكتب اسم الدخول وكلمة المرور.'); return; }
         submitBtn.disabled = true;
         submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> جاري التحقق...';
         setMsg('');
         try {
             const hashedPassword = await hashPassword(password);
-            const result = await callApi('login', { email, password: hashedPassword });
+            const plain = password.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+        const alt = plain !== password ? await hashPassword(plain) : '';
+        let result = await callApi('login', { email, password: hashedPassword, alt });
+        // البريد نفسه لأكثر من حساب: يختار صاحبه أي حساب يفتح
+        if (result.success && result.choose) {
+            const userId = await chooseAccount(result.choose, messageEl);
+            result = await callApi('login', { email, password: hashedPassword, alt, userId });
+        }
             if (result.success) {
                 localStorage.setItem('userData', JSON.stringify(result.user));
                 const page = { 'إداري': 'AdminInterface.html', 'مدرس': 'TeacherInterface.html', 'طالب': 'StudentInterface.html', 'ولي أمر': 'StudentInterface.html' }[result.user.role];
@@ -186,7 +209,7 @@ function handleLoginPage() {
                 setMsg('دور المستخدم غير معروف. راجع إدارة المدرسة.');
             } else {
                 // رسالة واضحة: كلمة مرور خاطئة، أو حساب غير نشط، أو محاولات كثيرة، أو مشكلة اتصال
-                setMsg(result.message || 'البريد الإلكتروني أو كلمة المرور غير صحيحة.');
+                setMsg(result.message || 'اسم الدخول أو كلمة المرور غير صحيحة.');
                 const pw = document.getElementById('password'); pw.value = ''; pw.focus();
             }
         } catch (err) {
@@ -198,12 +221,16 @@ function handleLoginPage() {
     });
 }
 
+const HOME_OF = { 'إداري': 'AdminInterface.html', 'مدرس': 'TeacherInterface.html', 'طالب': 'StudentInterface.html', 'ولي أمر': 'StudentInterface.html' };
 function setupCommonElements() {
     const userData = JSON.parse(localStorage.getItem('userData'));
     if (!userData) {
         window.location.href = 'index.html';
         return null;
     }
+    // نفس الجهاز لمدرس وطالب: كل حساب يُفتح في صفحته فقط
+    const home = HOME_OF[userData.role];
+    if (home && !window.location.pathname.includes(home)) { window.location.replace(home); return null; }
     const userNameEl = document.getElementById('userName');
     if (userNameEl) {
         if (document.body.classList.contains('student-page')) {
@@ -241,7 +268,7 @@ function showTab(tabId) {
 function populateSelect(selectId, options, defaultOptionText = '-- اختر --') {
     const select = document.getElementById(selectId);
     if (!select) return;
-    select.innerHTML = `<option value="">${defaultOptionText}</option>` + (options || []).map(o => `<option value="${o}">${o}</option>`).join('');
+    select.innerHTML = `<option value="">${defaultOptionText}</option>` + (options || []).map(o => `<option value="${H(o)}">${H(o)}</option>`).join('');
 }
 
 async function loadAndCheckProfile() {
@@ -259,6 +286,8 @@ async function loadAndCheckProfile() {
         if(document.getElementById('profTelegramId')) document.getElementById('profTelegramId').value = p.telegramId || '';
         if(document.getElementById('profMedical')) document.getElementById('profMedical').value = p.medicalNotes || '';
         
+        const nameBox = document.getElementById('profFullName');
+        if (nameBox && document.body.classList.contains('student-page')) { nameBox.readOnly = true; nameBox.title = 'الاسم الرسمي تغيّره الإدارة فقط'; }
         if (p.profilePic) {
             document.getElementById('profilePreview').src = p.profilePic;
         }
@@ -278,101 +307,12 @@ async function loadAndCheckProfile() {
 //                 واجهة الجدول الذكي الآلي
 // ==========================================================
 
-let allTeacherConstraints = [];
-let generatedScheduleResult = null;
 
 // يتم استدعاؤها من داخل handleAdminPage لإعداد القوائم
-async function initSmartTimetable() {
-    const resUsers = await callApi('getAllUsers');
-    if (resUsers.success) {
-        const teachers = resUsers.users.filter(u => u.role === 'مدرس');
-        const select = document.getElementById('stTeacherSelect');
-        if (select) {
-            select.innerHTML = '<option value="">-- اختر المدرس لتحديد أوقاته --</option>' + 
-                               teachers.map(t => `<option value="${t.userId}">${t.fullName}</option>`).join('');
-        }
-    }
-
-    const resCons = await callApi('getTeacherConstraints');
-    if (resCons.success) {
-        allTeacherConstraints = resCons.constraints;
-    }
-
-    // بناء شبكة الأيام
-    const daysGrid = document.getElementById('stDaysGrid');
-    if (daysGrid) {
-        const days = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'];
-        let html = '';
-        days.forEach(day => {
-            html += `<div style="display: flex; align-items: center; border-bottom: 1px solid #ccc; padding-bottom: 5px;">
-                        <strong style="width: 80px;">${day}:</strong>
-                        <div style="display: flex; gap: 10px;">
-                            ${[1,2,3,4,5,6].map(p => `<label><input type="checkbox" class="st-period-cb" data-day="${day}" value="${p}"> د${p}</label>`).join('')}
-                        </div>
-                     </div>`;
-        });
-        daysGrid.innerHTML = html;
-    }
-
-    // تعبئة فلتر عرض الجدول المولد
-    if (window.academicStructure && window.academicStructure.classes) {
-        populateSelect('stClassFilter', window.academicStructure.classes, '-- اختر الصف لعرض جدوله --');
-    }
-}
 
 // دالة لجلب قيود المدرس عند اختياره
-function loadSpecificTeacherConstraints() {
-    const tId = document.getElementById('stTeacherSelect').value;
-    const container = document.getElementById('stAvailabilityContainer');
-    if (!tId) { container.style.display = 'none'; return; }
-    
-    container.style.display = 'block';
-    const tData = allTeacherConstraints.find(c => c.teacherId === tId);
-    
-    document.getElementById('stMaxPeriods').value = tData ? tData.maxPeriods : 20;
-    
-    // الافتراضي (إذا لم يتم التحديد مسبقاً) هو أن جميع الأيام والدروس متاحة (checked)
-    document.querySelectorAll('.st-period-cb').forEach(cb => {
-        const day = cb.dataset.day;
-        const period = parseInt(cb.value);
-        if (tData && tData.availability[day]) {
-            cb.checked = tData.availability[day].includes(period);
-        } else {
-            cb.checked = true; 
-        }
-    });
-}
 
 // دالة لحفظ القيود
-async function saveSTConstraints() {
-    const tId = document.getElementById('stTeacherSelect').value;
-    if (!tId) return;
-
-    Swal.fire({ title: 'جاري الحفظ...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
-
-    let availability = {};
-    const days = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'];
-    days.forEach(d => availability[d] = []);
-
-    document.querySelectorAll('.st-period-cb:checked').forEach(cb => {
-        availability[cb.dataset.day].push(parseInt(cb.value));
-    });
-
-    const payload = {
-        teacherId: tId,
-        maxPeriods: parseInt(document.getElementById('stMaxPeriods').value),
-        availability: availability
-    };
-
-    const res = await callApi('saveTeacherConstraints', payload);
-    if (res.success) {
-        Swal.fire('نجاح', res.message, 'success');
-        // تحديث المصفوفة المحلية لتجنب إعادة التحميل
-        const idx = allTeacherConstraints.findIndex(c => c.teacherId === tId);
-        if (idx > -1) { allTeacherConstraints[idx] = { ...payload, teacherName: allTeacherConstraints[idx].teacherName }; }
-        else { allTeacherConstraints.push(payload); }
-    }
-}
 
 // ==========================================================
 //        محرك الجدول الذكي - الواجهة الشاملة (Matrix)
@@ -392,15 +332,27 @@ async function generateSmartTimetableUI() {
         
         // تجهيز بيانات النصاب مبدئياً
         globalTeacherQuotas = {};
-        allTeacherConstraints.forEach(c => {
-            globalTeacherQuotas[c.teacherId] = { name: c.teacherName, max: c.maxPeriods, count: 0 };
+        (res.quotas || []).forEach(c => {
+            globalTeacherQuotas[c.teacherId] = { name: c.name, max: c.max, count: 0 };
         });
-
-        Swal.fire('تم التوليد!', 'تم بناء الجدول الشامل. يمكنك الآن التعديل والتبديل بين الحصص بالضغط عليها.', 'success');
+        const missed = res.failedAssignments || [];
+        Swal.fire(missed.length ? 'بُني الجدول وبقيت حصص' : 'تم التوليد!', res.message + ' يمكنك التبديل بين الحصص بالضغط عليها.', missed.length ? 'warning' : 'success');
         renderTimetableMatrix();
+        renderUnplaced(missed);
     } else {
         Swal.fire('خطأ', res.message, 'error');
     }
+}
+
+// الحصص التي لم تتوزع، مع سبب كل واحدة
+function renderUnplaced(list) {
+    const host = document.getElementById('stGeneratedTimetableContainer');
+    let box = document.getElementById('stUnplaced');
+    if (!box) { box = document.createElement('div'); box.id = 'stUnplaced'; host.before(box); }
+    const g = {};
+    list.forEach(x => { const k = [x.class, x.subject, x.teacher, x.reason].join('|'); (g[k] = g[k] || { x, n: 0 }).n++; });
+    box.className = list.length ? 'unplaced no-print' : '';
+    box.innerHTML = list.length ? '<b>حصص لم تتوزع:</b><ul>' + Object.values(g).map(o => `<li>${H(o.x.class)} — ${H(o.x.subject)} (${H(o.x.teacher)}): ${o.n} حصة. ${H(o.x.reason)}</li>`).join('') + '</ul>' : '';
 }
 
 // 2. رسم الجدول الشامل (Matrix)
@@ -409,7 +361,9 @@ function renderTimetableMatrix() {
     if (!globalTimetableData) return;
 
     // استخراج جميع الشعب المشاركة لبناء الأعمدة
-    const classKeys = Object.keys(globalTimetableData).sort(); 
+    const order = (window.academicStructure && window.academicStructure.classes) || [];
+    const place = k => { const i = order.indexOf(k.slice(0, k.lastIndexOf('-'))); return i < 0 ? 99 : i; };
+    const classKeys = Object.keys(globalTimetableData).sort((a, b) => place(a) - place(b) || a.localeCompare(b, 'ar'));
     const days = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'];
     
     let html = `<table class="matrix-table" id="masterTimetableElement">
@@ -437,9 +391,9 @@ function renderTimetableMatrix() {
                 if (lessonData) {
                     html += `<td id="${cellId}" 
                                  onclick="handleTimetableCellClick('${ck}', '${day}', 'lesson${period}')"
-                                 data-teacher-id="${lessonData.teacherId}">
-                                <span class="subject-name">${lessonData.subject}</span><br>
-                                <span class="teacher-name">${lessonData.teacherName}</span>
+                                 data-teacher-id="${H(lessonData.teacherId)}">
+                                <span class="subject-name">${H(lessonData.subject)}</span><br>
+                                <span class="teacher-name">${H(lessonData.teacherName)}</span>
                              </td>`;
                 } else {
                     html += `<td id="${cellId}" onclick="handleTimetableCellClick('${ck}', '${day}', 'lesson${period}')" data-teacher-id="">
@@ -555,7 +509,7 @@ function checkConflictsAndUpdateQuota() {
         if (q.count < q.max) badgeClass = 'quota-under';
         if (q.count > q.max) badgeClass = 'quota-over';
         
-        quotaHtml += `<span class="quota-badge ${badgeClass}">${q.name}: ${q.count}/${q.max}</span>`;
+        quotaHtml += `<span class="quota-badge ${badgeClass}">${H(q.name)}: ${H(q.count)}/${H(q.max)}</span>`;
     }
     quotaList.innerHTML = quotaHtml;
 }
@@ -616,14 +570,14 @@ async function loadSmartVersionsMenu() {
         window.smartTimetableVersionsCache = res.versions; // حفظها محلياً
         let options = '<option value="">-- تحميل نسخة محفوظة سابقة --</option>';
         res.versions.forEach(v => {
-            options += `<option value="${v.versionId}">${v.versionName} (${v.publishDate})</option>`;
+            options += `<option value="${H(v.versionId)}">${H(v.versionName)} (${H(v.publishDate)})</option>`;
         });
         select.innerHTML = options;
     }
 }
 
 // 7. استرجاع نسخة سابقة وعرضها في الماتريكس
-function loadSmartVersion() {
+async function loadSmartVersion() {
     const versionId = document.getElementById('stVersionsSelect').value;
     if (!versionId) return alert('الرجاء اختيار نسخة من القائمة.');
     
@@ -633,18 +587,17 @@ function loadSmartVersion() {
         
         // تجهيز بيانات النصاب (استرداد المدرسين)
         globalTeacherQuotas = {};
-        allTeacherConstraints.forEach(c => {
+        const cons = await callApi('getTeacherConstraints');
+        ((cons.success && cons.constraints) || []).forEach(c => {
             globalTeacherQuotas[c.teacherId] = { name: c.teacherName, max: c.maxPeriods, count: 0 };
         });
 
         renderTimetableMatrix();
+        renderUnplaced([]);
         Swal.fire('تم الاسترجاع', `تم تحميل: ${version.versionName}`, 'success');
     }
 }
 
-// أخيراً، يجب تشغيل دالة التهيئة عند فتح صفحة الأدمن:
-// ابحث عن دالة handleAdminPage() في script.js، وأضف هذا السطر في نهايتها:
-// initSmartTimetable();
 
 // ==========================================================
 //                  منطق صفحة الطالب
@@ -687,47 +640,7 @@ function handleStudentPage() {
 }
 
 // (إصلاح) دالة إرسال الاعتراض لمنع تحديث الصفحة
-async function submitObjectionHandler(e) {
-    e.preventDefault();
-    const payload = {
-        subject: document.getElementById('objSubject').value,
-        content: document.getElementById('objContent').value
-    };
-    if (!payload.subject || !payload.content) return alert('الرجاء إدخال المادة ونص الاعتراض.');
-    
-    Swal.fire({ title: 'جاري الإرسال...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
-    const result = await callApi('submitObjection', payload);
-    
-    if (result.success) {
-        Swal.fire('نجاح', result.message, 'success');
-        e.target.reset();
-        loadStudentObjections(); // تحديث القائمة فوراً
-    } else {
-        Swal.fire('خطأ', result.message, 'error');
-    }
-}
 // (جديد) الدالة التي تمنع تحديث الصفحة وترسل الاعتراض للسيرفر
-async function submitObjectionHandler(e) {
-    e.preventDefault(); // هذا السطر هو الذي يمنع الصفحة من التحديث!
-    
-    const payload = {
-        subject: document.getElementById('objSubject').value,
-        content: document.getElementById('objContent').value
-    };
-    
-    if (!payload.subject || !payload.content) return alert('الرجاء إدخال المادة ونص الاعتراض.');
-    
-    Swal.fire({ title: 'جاري الإرسال...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
-    const result = await callApi('submitObjection', payload);
-    
-    if (result.success) {
-        Swal.fire('نجاح', result.message, 'success');
-        e.target.reset(); // تفريغ الحقول بعد الإرسال
-        loadStudentObjections(); // تحديث الجدول فوراً
-    } else {
-        Swal.fire('خطأ', result.message, 'error');
-    }
-}
 
 // (إصلاح) دالة إرسال الاعتراض لمنع تحديث الصفحة
 async function submitObjectionHandler(e) {
@@ -814,12 +727,12 @@ async function loadStudentObjections() {
                 <tbody>
                     ${res.objections.map(obj => `
                         <tr>
-                            <td>${obj.date}</td>
-                            <td>${obj.subject}</td>
-                            <td>${obj.content}</td>
-                            <td style="font-weight:bold; color:${obj.adminStatus.includes('مرفوض') ? 'red' : (obj.adminStatus.includes('محول') ? 'green' : 'orange')}">${obj.adminStatus}</td>
-                            <td style="font-weight:bold; color:${obj.teacherStatus === 'تم الرد' ? 'green' : 'orange'}">${obj.teacherStatus}</td>
-                            <td>${obj.reply || 'لا يوجد رد بعد'}</td>
+                            <td>${H(obj.date)}</td>
+                            <td>${H(obj.subject)}</td>
+                            <td>${H(obj.content)}</td>
+                            <td style="font-weight:bold; color:${obj.adminStatus.includes('مرفوض') ? 'red' : (obj.adminStatus.includes('محول') ? 'green' : 'orange')}">${H(obj.adminStatus)}</td>
+                            <td style="font-weight:bold; color:${obj.teacherStatus === 'تم الرد' ? 'green' : 'orange'}">${H(obj.teacherStatus)}</td>
+                            <td>${H(obj.reply || 'لا يوجد رد بعد')}</td>
                         </tr>
                     `).join('')}
                 </tbody>
@@ -838,9 +751,9 @@ function renderAnnouncements(announcements, containerId) {
     }
     container.innerHTML = announcements.map(ann => `
         <div class="card announcement-card">
-            <h4>${ann.title}</h4>
-            <p>${ann.content.replace(/\n/g, '<br>')}</p>
-            <small>تاريخ النشر: ${ann.date}</small>
+            <h4>${H(ann.title)}</h4>
+            <p>${H(ann.content).replace(/\n/g, '<br>')}</p>
+            <small>تاريخ النشر: ${H(ann.date)}</small>
         </div>
     `).join('');
 }
@@ -862,11 +775,11 @@ function renderGrades(grades) {
             <tbody>
                 ${grades.map(g => `
                     <tr>
-                        <td>${g.subject || ''}</td>
-                        <td>${g.term1_month1 || ''}</td><td>${g.term1_month2 || ''}</td><td>${g.term1_month3 || ''}</td><td style="background:#eafaf1;"><strong>${g.term1_avg || ''}</strong></td>
-                        <td><strong>${g.midYear_exam || ''}</strong></td>
-                        <td>${g.term2_month1 || ''}</td><td>${g.term2_month2 || ''}</td><td>${g.term2_month3 || ''}</td><td style="background:#eafaf1;"><strong>${g.term2_avg || ''}</strong></td>
-                        <td style="background:#fff3cd;"><strong>${g.yearly_effort || ''}</strong></td><td>${g.final_exam || ''}</td><td style="background:#d4edda; color:green;"><strong>${g.final_result || ''}</strong></td>
+                        <td>${H(g.subject || '')}</td>
+                        <td>${H(g.term1_month1 || '')}</td><td>${H(g.term1_month2 || '')}</td><td>${H(g.term1_month3 || '')}</td><td style="background:#eafaf1;"><strong>${H(g.term1_avg || '')}</strong></td>
+                        <td><strong>${H(g.midYear_exam || '')}</strong></td>
+                        <td>${H(g.term2_month1 || '')}</td><td>${H(g.term2_month2 || '')}</td><td>${H(g.term2_month3 || '')}</td><td style="background:#eafaf1;"><strong>${H(g.term2_avg || '')}</strong></td>
+                        <td style="background:#fff3cd;"><strong>${H(g.yearly_effort || '')}</strong></td><td>${H(g.final_exam || '')}</td><td style="background:#d4edda; color:green;"><strong>${H(g.final_result || '')}</strong></td>
                     </tr>
                 `).join('')}
             </tbody>
@@ -884,7 +797,7 @@ function renderAbsences(absences) {
     }
     container.innerHTML = `
         <ul class="absences-list">
-            ${absences.map(a => `<li><span>${a.date}</span>: ${a.notes || 'غياب بدون ملاحظات'}</li>`).join('')}
+            ${absences.map(a => `<li><span>${H(a.date)}</span>: ${H(a.notes || 'غياب بدون ملاحظات')}</li>`).join('')}
         </ul>
     `;
 }
@@ -899,8 +812,8 @@ function renderHomework(homework) {
     
     container.innerHTML = homework.map(hw => `
         <div class="card">
-            <h4>${hw.subject} <small>(${hw.date})</small></h4>
-            <p>${hw.content.replace(/\n/g, '<br>')}</p>
+            <h4>${H(hw.subject)} <small>(${H(hw.date)})</small></h4>
+            <p>${H(hw.content).replace(/\n/g, '<br>')}</p>
         </div>
     `).join('');
 
@@ -924,7 +837,7 @@ function renderEvaluations(evaluations) {
             <thead><tr><th>التاريخ</th><th>المادة</th><th>تحضير</th><th>مشاركة</th><th>سلوك</th><th>واجبات</th><th>ملاحظات</th></tr></thead>
             <tbody>
                 ${evaluations.map(ev => `
-                    <tr><td>${ev.date}</td><td>${ev.subject}</td><td>${ev.daily_prep || '-'}</td><td>${ev.participation || '-'}</td><td>${ev.behavior || '-'}</td><td>${ev.homework || '-'}</td><td>${ev.note || '-'}</td></tr>
+                    <tr><td>${H(ev.date)}</td><td>${H(ev.subject)}</td><td>${H(ev.daily_prep || '-')}</td><td>${H(ev.participation || '-')}</td><td>${H(ev.behavior || '-')}</td><td>${H(ev.homework || '-')}</td><td>${H(ev.note || '-')}</td></tr>
                 `).join('')}
             </tbody>
         </table>
@@ -941,9 +854,9 @@ function renderLibrary(links) {
     }
     container.innerHTML = links.map(link => `
         <div class="card">
-            <h4>${link.title} <small>(${link.subject})</small></h4>
-            <p>${link.description || ''}</p>
-            <a href="${link.url}" target="_blank" class="button">فتح الرابط <i class="fas fa-external-link-alt"></i></a>
+            <h4>${H(link.title)} <small>(${H(link.subject)})</small></h4>
+            <p>${H(link.description || '')}</p>
+            <a href="${H(link.url)}" target="_blank" class="button">فتح الرابط <i class="fas fa-external-link-alt"></i></a>
         </div>
     `).join('');
 }
@@ -955,7 +868,7 @@ function renderWeeklySchedule(scheduleData) {
         container.innerHTML = '<p>لم يتم نشر الجدول الأسبوعي الخاص بصفك بعد.</p>';
         return;
     }
-    const days = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    const days = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'];
     let tableHtml = '<div class="table-responsive"><table class="data-table weekly-schedule-table"><thead><tr><th>اليوم</th>';
     for(let i = 1; i <= 6; i++) {
         tableHtml += `<th>الدرس ${i}</th>`;
@@ -984,12 +897,12 @@ function renderExamSchedules(schedules) {
     
     container.innerHTML = schedules.map(schedule => `
         <div class="card exam-schedule-card">
-            <h3>${schedule.title}</h3>
+            <h3>${H(schedule.title)}</h3>
             <ul>
                 ${schedule.scheduleData.map(day => `
                     <li>
-                        <span><strong>${day.date} (${day.day})</strong></span>
-                        <span>${day.subject}</span>
+                        <span><strong>${H(day.date)} (${H(day.day)})</strong></span>
+                        <span>${H(day.subject)}</span>
                     </li>
                 `).join('')}
             </ul>
@@ -1084,14 +997,14 @@ async function loadTeacherObjections() {
                 <tbody>
                     ${res.objections.map(obj => `
                         <tr>
-                            <td>${obj.date}</td>
-                            <td>${obj.studentName}</td>
-                            <td>${obj.subject}</td>
-                            <td>${obj.content}</td>
+                            <td>${H(obj.date)}</td>
+                            <td>${H(obj.studentName)}</td>
+                            <td>${H(obj.subject)}</td>
+                            <td>${H(obj.content)}</td>
                             <td>
                                 <div style="display: flex; flex-direction: column; gap: 5px; align-items: center;">
-                                    <textarea id="reply-text-${obj.id}" rows="2" placeholder="اكتب ردك هنا لولي الأمر/الطالب..." style="padding: 5px; width: 100%; border: 1px solid #ccc; font-size: 0.9em;" required></textarea>
-                                    <button onclick="submitTeacherReply('${obj.id}')" class="button btn-publish" style="padding: 5px 10px; font-size: 0.8em; width: 100%;">إرسال الرد</button>
+                                    <textarea id="reply-text-${H(obj.id)}" rows="2" placeholder="اكتب ردك هنا لولي الأمر/الطالب..." style="padding: 5px; width: 100%; border: 1px solid #ccc; font-size: 0.9em;" required></textarea>
+                                    <button onclick="submitTeacherReply('${H(obj.id)}')" class="button btn-publish" style="padding: 5px 10px; font-size: 0.8em; width: 100%;">إرسال الرد</button>
                                 </div>
                             </td>
                         </tr>
@@ -1128,7 +1041,7 @@ function renderTeacherWeeklySchedules(schedules, teacherSubjects) {
     const days = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
     let finalHtml = '';
     schedules.forEach(schedule => {
-        finalHtml += `<div class="form-section"><h3>الصف: ${schedule.targetClass} - الشعبة: ${schedule.targetSection}</h3>`;
+        finalHtml += `<div class="form-section"><h3>الصف: ${H(schedule.targetClass)} - الشعبة: ${H(schedule.targetSection)}</h3>`;
         let tableHtml = '<div class="table-responsive"><table class="data-table weekly-schedule-table"><thead><tr><th>اليوم</th>';
         for (let i = 1; i <= 6; i++) { tableHtml += `<th>الدرس ${i}</th>`; }
         tableHtml += '</tr></thead><tbody>';
@@ -1187,8 +1100,8 @@ async function loadStudentsForGrading() {
                         const g = result.grades[s.studentId] || {};
                         const latestStatus = g.Term1_Month1?.status || g.Term1_Avg?.status || 'جديد';
                         return `
-                        <tr data-student-id="${s.studentId}">
-                            <td style="position: sticky; right: 0; background: #fff; font-weight:bold; z-index: 1;">${s.name}</td>
+                        <tr data-student-id="${H(s.studentId)}">
+                            <td style="position: sticky; right: 0; background: #fff; font-weight:bold; z-index: 1;">${H(s.name)}</td>
                             <td><input type="number" class="grade-input" data-grade-type="Term1_Month1" value="${g.Term1_Month1?.grade || ''}" ${getInputState('Term1_Month1')}></td>
                             <td><input type="number" class="grade-input" data-grade-type="Term1_Month2" value="${g.Term1_Month2?.grade || ''}" ${getInputState('Term1_Month2')}></td>
                             <td><input type="number" class="grade-input" data-grade-type="Term1_Month3" value="${g.Term1_Month3?.grade || ''}" ${getInputState('Term1_Month3')}></td>
@@ -1264,7 +1177,7 @@ async function loadStudentsForAttendance() {
     const result = await callApi('getStudentsForAttendance', payload);
     const container = document.getElementById('studentsForAbsenceContainer');
     if (result.success && result.students.length > 0) {
-        container.innerHTML = `<ul class="students-list">${result.students.map(s => `<li><label><input type="checkbox" name="absentStudent" value="${s.studentId}"> ${s.name}</label></li>`).join('')}</ul>`;
+        container.innerHTML = `<ul class="students-list">${result.students.map(s => `<li><label><input type="checkbox" name="absentStudent" value="${H(s.studentId)}"> ${H(s.name)}</label></li>`).join('')}</ul>`;
         document.getElementById('submitAbsencesBtn').style.display = 'block';
     } else {
         container.innerHTML = '<p>لا يوجد طلاب في هذه الشعبة.</p>';
@@ -1315,13 +1228,13 @@ async function loadTeacherSentHomework() {
         
         result.homework.forEach(hw => {
             html += `<tr>
-                <td>${hw.date}</td>
-                <td>${hw.class} ${hw.section}</td>
-                <td>${hw.subject}</td>
-                <td>${hw.content.substring(0, 40)}...</td>
-                <td style="font-weight: bold; color: ${hw.status === 'منشور' ? '#28a745' : '#ffc107'};">${hw.status}</td>
+                <td>${H(hw.date)}</td>
+                <td>${H(hw.class)} ${H(hw.section)}</td>
+                <td>${H(hw.subject)}</td>
+                <td>${H(hw.content.substring(0, 40))}...</td>
+                <td style="font-weight: bold; color: ${hw.status === 'منشور' ? '#28a745' : '#ffc107'};">${H(hw.status)}</td>
                 <td>
-                    <button onclick="showItemViews('${hw.id}', '${hw.class}', '${hw.section}')" class="button" style="background-color: #17a2b8; padding: 5px 10px; font-size: 0.85em; width: auto;">
+                    <button data-i="${H(hw.id)}" data-c="${H(hw.class)}" data-s="${H(hw.section)}" onclick="showItemViews(this.dataset.i, this.dataset.c, this.dataset.s)" class="button" style="background-color: #17a2b8; padding: 5px 10px; font-size: 0.85em; width: auto;">
                         <i class="fas fa-eye"></i> الإحصائيات
                     </button>
                 </td>
@@ -1347,12 +1260,12 @@ async function showItemViews(itemId, targetClass, targetSection) {
             <div style="text-align: right; font-family: 'Tajawal', sans-serif;">
                 <h4 style="color: #28a745; margin-bottom: 5px;"><i class="fas fa-check-circle"></i> شاهدوا الواجب (${viewedCount}):</h4>
                 <div style="max-height: 150px; overflow-y: auto; background: #eafaf1; padding: 10px; border-radius: 5px; margin-bottom: 15px; border: 1px solid #c3e6cb;">
-                    ${viewed.length > 0 ? viewed.map(name => `<div>- ${name}</div>`).join('') : '<div style="color: #666;">لم يشاهد أحد الواجب بعد.</div>'}
+                    ${viewed.length > 0 ? viewed.map(name => `<div>- ${H(name)}</div>`).join('') : '<div style="color: #666;">لم يشاهد أحد الواجب بعد.</div>'}
                 </div>
                 
                 <h4 style="color: #dc3545; margin-bottom: 5px;"><i class="fas fa-times-circle"></i> لم يشاهدوا الواجب (${totalCount - viewedCount}):</h4>
                 <div style="max-height: 150px; overflow-y: auto; background: #f8d7da; padding: 10px; border-radius: 5px; border: 1px solid #f5c6cb;">
-                    ${notViewed.length > 0 ? notViewed.map(name => `<div>- ${name}</div>`).join('') : '<div style="color: #28a745; font-weight: bold;">ممتاز! الجميع شاهد الواجب!</div>'}
+                    ${notViewed.length > 0 ? notViewed.map(name => `<div>- ${H(name)}</div>`).join('') : '<div style="color: #28a745; font-weight: bold;">ممتاز! الجميع شاهد الواجب!</div>'}
                 </div>
             </div>
         `;
@@ -1439,13 +1352,13 @@ async function loadStudentsForEvaluation() {
         const isEditable = (status === 'جديد' || status === 'بانتظار الموافقة');
         
         tableHtml += `
-            <tr data-student-id="${s.studentId}" data-evaluation-id="${existing.evaluationId || ''}">
-                <td>${s.name}</td>
+            <tr data-student-id="${H(s.studentId)}" data-evaluation-id="${H(existing.evaluationId || '')}">
+                <td>${H(s.name)}</td>
                 <td><select class="eval-select" data-type="DailyPrep" ${!isEditable ? 'disabled' : ''}>${optionsHtml(existing.daily_prep)}</select></td>
                 <td><select class="eval-select" data-type="Participation" ${!isEditable ? 'disabled' : ''}>${optionsHtml(existing.participation)}</select></td>
                 <td><select class="eval-select" data-type="Behavior" ${!isEditable ? 'disabled' : ''}>${optionsHtml(existing.behavior)}</select></td>
                 <td><select class="eval-select" data-type="Homework" ${!isEditable ? 'disabled' : ''}>${optionsHtml(existing.homework)}</select></td>
-                <td><input type="text" class="eval-note" placeholder="ملاحظة" value="${existing.note || ''}" ${!isEditable ? 'readonly' : ''}></td>
+                <td><input type="text" class="eval-note" placeholder="ملاحظة" value="${H(existing.note || '')}" ${!isEditable ? 'readonly' : ''}></td>
                 <td><span class="status" style="color: ${isEditable ? '#ffc107' : '#28a745'}">${status}</span></td>
             </tr>
         `;
@@ -1641,7 +1554,7 @@ function setupStudentSearch() {
             div.style.padding = '10px';
             div.style.borderBottom = '1px solid #eee';
             div.style.cursor = 'pointer';
-            div.innerHTML = `<strong>${student.fullName}</strong> <small style="color:#888;">(${student.class} - شعبة ${student.section})</small>`;
+            div.innerHTML = `<strong>${H(student.fullName)}</strong> <small style="color:#888;">(${H(student.class)} - شعبة ${H(student.section)})</small>`;
             
             div.addEventListener('mouseover', () => div.style.backgroundColor = '#f0f8ff');
             div.addEventListener('mouseout', () => div.style.backgroundColor = 'transparent');
@@ -1688,24 +1601,24 @@ async function loadAdminObjections() {
                 <tbody>
                     ${res.objections.map(obj => {
                         const teacherOptions = teachers.map(t => 
-                            `<option value="${t.id}" ${t.id === obj.suggestedTeacherId ? 'selected' : ''}>${t.name}</option>`
+                            `<option value="${H(t.id)}" ${t.id === obj.suggestedTeacherId ? 'selected' : ''}>${H(t.name)}</option>`
                         ).join('');
 
                         return `
                         <tr>
-                            <td>${obj.date}</td>
-                            <td>${obj.studentName}</td>
-                            <td>${obj.classSection}</td>
-                            <td>${obj.subject}</td>
-                            <td>${obj.content}</td>
+                            <td>${H(obj.date)}</td>
+                            <td>${H(obj.studentName)}</td>
+                            <td>${H(obj.classSection)}</td>
+                            <td>${H(obj.subject)}</td>
+                            <td>${H(obj.content)}</td>
                             <td>
                                 <div style="display: flex; flex-direction: column; gap: 5px; align-items: center;">
-                                    <select id="teacher-id-${obj.id}" style="padding: 5px; width: 100%; border: 1px solid #ccc; text-align: center; font-size: 0.9em; border-radius: 4px;">
+                                    <select id="teacher-id-${H(obj.id)}" style="padding: 5px; width: 100%; border: 1px solid #ccc; text-align: center; font-size: 0.9em; border-radius: 4px;">
                                         <option value="">-- اختر المدرس --</option>
                                         ${teacherOptions}
                                     </select>
-                                    <button onclick="handleAdminObjectionAction('${obj.id}', 'approve')" class="button btn-publish" style="padding: 5px 10px; font-size: 0.8em; width: 100%;">موافقة وتحويل</button>
-                                    <button onclick="handleAdminObjectionAction('${obj.id}', 'reject')" class="button btn-reject" style="padding: 5px 10px; font-size: 0.8em; width: 100%;">رفض</button>
+                                    <button onclick="handleAdminObjectionAction('${H(obj.id)}', 'approve')" class="button btn-publish" style="padding: 5px 10px; font-size: 0.8em; width: 100%;">موافقة وتحويل</button>
+                                    <button onclick="handleAdminObjectionAction('${H(obj.id)}', 'reject')" class="button btn-reject" style="padding: 5px 10px; font-size: 0.8em; width: 100%;">رفض</button>
                                 </div>
                             </td>
                         </tr>
@@ -1819,7 +1732,7 @@ async function loadPendingGrades() {
     const sheetId = sheetName.replace(/[_\.]/g, '-');
     
     if (result.success && result.items.length > 0) {
-        container.innerHTML = `<div class="table-responsive"><table class="data-table"><thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>الطالب</th><th>المادة</th><th>نوع الدرجة</th><th>التغييرات</th><th>المدرس</th></tr></thead><tbody>${result.items.map(g => `<tr><td><input type="checkbox" class="checkbox-${sheetId}" value="${g.id}"></td><td>${g.studentName}</td><td>${g.subject}</td><td>${g.gradeType}</td><td><details><summary class="details-toggle">عرض</summary><div class="changes-details"><span class="old-value">${g.changes.old || '(فارغ)'}</span> &rarr; <span class="new-value">${g.changes.new}</span></div></details></td><td>${g.teacher}</td></tr>`).join('')}</tbody></table></div>
+        container.innerHTML = `<div class="table-responsive"><table class="data-table"><thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>الطالب</th><th>المادة</th><th>نوع الدرجة</th><th>التغييرات</th><th>المدرس</th></tr></thead><tbody>${result.items.map(g => `<tr><td><input type="checkbox" class="checkbox-${sheetId}" value="${H(g.id)}"></td><td>${H(g.studentName)}<br><small>${H(g.cls)}</small></td><td>${H(g.subject)}</td><td>${H(ARABIC_GRADE_MAP[g.gradeType] || g.gradeType)}</td><td><div class="changes-details"><span class="old-value">${g.changes.old === '' || g.changes.old === undefined ? '(فارغ)' : H(g.changes.old)}</span> &rarr; <span class="new-value">${H(g.changes.new)}</span></div></td><td>${H(g.teacher)}</td></tr>`).join('')}</tbody></table></div>
         ${getApprovalControls(sheetName)}`;
     } else { container.innerHTML = '<p>لا توجد درجات بانتظار الموافقة.</p>'; }
 }
@@ -1831,7 +1744,7 @@ async function loadPendingAbsences() {
     const sheetId = sheetName.replace(/[_\.]/g, '-');
 
     if (result.success && result.items.length > 0) {
-         container.innerHTML = `<div class="table-responsive"><table class="data-table"><thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>الطالب</th><th>التاريخ</th><th>الملاحظات</th><th>بواسطة</th></tr></thead><tbody>${result.items.map(a => `<tr><td><input type="checkbox" class="checkbox-${sheetId}" value="${a.id}"></td><td>${a.studentName}</td><td>${new Date(a.date).toLocaleDateString('ar-IQ')}</td><td>${a.notes || '-'}</td><td>${a.teacher}</td></tr>`).join('')}</tbody></table></div>
+         container.innerHTML = `<div class="table-responsive"><table class="data-table"><thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>الطالب</th><th>التاريخ</th><th>الملاحظات</th><th>بواسطة</th></tr></thead><tbody>${result.items.map(a => `<tr><td><input type="checkbox" class="checkbox-${sheetId}" value="${H(a.id)}"></td><td>${H(a.studentName)}</td><td>${new Date(a.date).toLocaleDateString('ar-IQ')}</td><td>${H(a.notes || '-')}</td><td>${H(a.teacher)}</td></tr>`).join('')}</tbody></table></div>
          ${getApprovalControls(sheetName)}`;
     } else { container.innerHTML = '<p>لا توجد غيابات بانتظار الموافقة.</p>'; }
 }
@@ -1843,7 +1756,7 @@ async function loadPendingEvaluations() {
     const sheetId = sheetName.replace(/[_\.]/g, '-');
 
     if (result.success && result.items.length > 0) {
-         container.innerHTML = `<div class="table-responsive"><table class="data-table"><thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>الطالب</th><th>المادة</th><th>التاريخ</th><th>التقييم</th><th>ملاحظات</th><th>بواسطة</th></tr></thead><tbody>${result.items.map(ev => `<tr><td><input type="checkbox" class="checkbox-${sheetId}" value="${ev.id}"></td><td>${ev.studentName}</td><td>${ev.subject}</td><td>${new Date(ev.date).toLocaleDateString('ar-IQ')}</td><td><ul style="padding-right: 20px; margin: 0; text-align: right;">${ev.data.daily_prep ? `<li>تحضير: ${ev.data.daily_prep}</li>` : ''}${ev.data.participation ? `<li>مشاركة: ${ev.data.participation}</li>` : ''}${ev.data.behavior ? `<li>سلوك: ${ev.data.behavior}</li>` : ''}${ev.data.homework ? `<li>واجب: ${ev.data.homework}</li>` : ''}</ul></td><td>${ev.data.note || '-'}</td><td>${ev.teacher}</td></tr>`).join('')}</tbody></table></div>
+         container.innerHTML = `<div class="table-responsive"><table class="data-table"><thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>الطالب</th><th>المادة</th><th>التاريخ</th><th>التقييم</th><th>ملاحظات</th><th>بواسطة</th></tr></thead><tbody>${result.items.map(ev => `<tr><td><input type="checkbox" class="checkbox-${sheetId}" value="${H(ev.id)}"></td><td>${H(ev.studentName)}</td><td>${H(ev.subject)}</td><td>${new Date(ev.date).toLocaleDateString('ar-IQ')}</td><td><ul style="padding-right: 20px; margin: 0; text-align: right;">${ev.data.daily_prep ? `<li>تحضير: ${H(ev.data.daily_prep)}</li>` : ''}${ev.data.participation ? `<li>مشاركة: ${H(ev.data.participation)}</li>` : ''}${ev.data.behavior ? `<li>سلوك: ${H(ev.data.behavior)}</li>` : ''}${ev.data.homework ? `<li>واجب: ${H(ev.data.homework)}</li>` : ''}</ul></td><td>${H(ev.data.note || '-')}</td><td>${H(ev.teacher)}</td></tr>`).join('')}</tbody></table></div>
          ${getApprovalControls(sheetName)}`;
     } else { container.innerHTML = '<p>لا توجد تقييمات بانتظار الموافقة.</p>'; }
 }
@@ -1858,12 +1771,12 @@ async function loadPendingHomeworks() {
         container.innerHTML = `<div class="table-responsive"><table class="data-table">
             <thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>تاريخ الإرسال</th><th>المدرس</th><th>الصف</th><th>المادة</th><th>المحتوى</th></tr></thead>
             <tbody>${result.items.map(hw => `<tr>
-                <td><input type="checkbox" class="checkbox-${sheetId}" value="${hw.id}"></td>
+                <td><input type="checkbox" class="checkbox-${sheetId}" value="${H(hw.id)}"></td>
                 <td>${new Date(hw.date).toLocaleDateString('ar-IQ')}</td>
-                <td>${hw.teacher}</td>
-                <td>${hw.class} ${hw.section}</td>
-                <td>${hw.subject}</td>
-                <td>${hw.content.substring(0, 100)}...</td>
+                <td>${H(hw.teacher)}</td>
+                <td>${H(hw.class)} ${H(hw.section)}</td>
+                <td>${H(hw.subject)}</td>
+                <td>${H(hw.content.substring(0, 100))}...</td>
             </tr>`).join('')}</tbody></table></div>
             ${getApprovalControls(sheetName)}`;
      } else { container.innerHTML = '<p>لا توجد واجبات بانتظار الموافقة.</p>'; }
@@ -1879,13 +1792,13 @@ async function loadPendingLibraryLinks() {
         container.innerHTML = `<div class="table-responsive"><table class="data-table">
             <thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>التاريخ</th><th>المدرس</th><th>الصف</th><th>المادة</th><th>العنوان</th><th>الرابط</th></tr></thead>
             <tbody>${result.items.map(lib => `<tr>
-                <td><input type="checkbox" class="checkbox-${sheetId}" value="${lib.id}"></td>
+                <td><input type="checkbox" class="checkbox-${sheetId}" value="${H(lib.id)}"></td>
                 <td>${new Date(lib.date).toLocaleDateString('ar-IQ')}</td>
-                <td>${lib.teacher}</td>
-                <td>${lib.class}</td>
-                <td>${lib.subject}</td>
-                <td>${lib.title}</td>
-                <td><a href="${lib.url}" target="_blank">فتح</a></td>
+                <td>${H(lib.teacher)}</td>
+                <td>${H(lib.class)}</td>
+                <td>${H(lib.subject)}</td>
+                <td>${H(lib.title)}</td>
+                <td><a href="${H(lib.url)}" target="_blank">فتح</a></td>
             </tr>`).join('')}</tbody></table></div>
             ${getApprovalControls(sheetName)}`;
      } else { container.innerHTML = '<p>لا توجد روابط مكتبة بانتظار الموافقة.</p>'; }
@@ -1930,14 +1843,15 @@ async function loadMissingSubmissions() {
     for (const teacherId in report) {
         const item = report[teacherId];
         const message = `الأستاذ ${item.teacherName}، \nيرجى متابعة إرسال التقييمات والواجبات اليومية للحصص. \n\nتفاصيل التقصير (آخر 7 أيام):\n- ${item.details.join('\n- ')}`;
+        (window.reminderText = window.reminderText || {})[item.teacherId] = message;
         
         html += `<tr>
-            <td>${item.teacherName} (ID: ${item.teacherId})</td>
-            <td>${item.evalMisses}</td>
-            <td>${item.hwMisses}</td>
-            <td>${item.details.join('<br>')}</td>
+            <td>${H(item.teacherName)} (ID: ${H(item.teacherId)})</td>
+            <td>${H(item.evalMisses)}</td>
+            <td>${H(item.hwMisses)}</td>
+            <td>${item.details.map(H).join('<br>')}</td>
             <td>
-                <button onclick="sendReminder('${item.teacherId}', \`${message}\`)" class="button btn-telegram" style="padding: 5px 10px; font-size: 0.8em;">
+                <button data-r="${H(item.teacherId)}" onclick="sendReminder(this.dataset.r, window.reminderText[this.dataset.r])" class="button btn-telegram" style="padding: 5px 10px; font-size: 0.8em;">
                     <i class="fab fa-telegram-plane"></i> إرسال تذكير
                 </button>
             </td>
@@ -2065,23 +1979,23 @@ async function getGradesReportBySection() {
         html += `</tr></thead><tbody>`;
 
         result.report.forEach(student => {
-            html += `<tr><td style="font-weight:bold; position: sticky; right: 0; background: #fff; z-index: 1;">${student.studentName}</td>`;
+            html += `<tr><td style="font-weight:bold; position: sticky; right: 0; background: #fff; z-index: 1;">${H(student.studentName)}</td>`;
             
             let totalEffortSum = 0;
-            let subjectCount = subjectsArray.length;
+            let subjectCount = 0;   // المواد التي لها سعي فقط
 
             // عرض درجات المواد وحساب المجموع
             subjectsArray.forEach(subject => {
                 const studentGrades = student.grades[subject] || {};
                 
-                // حساب السعي السنوي للمجموع (إذا لم يوجد نعتبره 0)
-                const effortVal = parseFloat(studentGrades['Yearly_Effort']) || 0;
-                totalEffortSum += effortVal;
+                // حساب السعي السنوي للمجموع (إذا لم يوجد لا يدخل في المعدل)
+                const effortVal = parseFloat(studentGrades['Yearly_Effort']);
+                if (!isNaN(effortVal)) { totalEffortSum += effortVal; subjectCount++; }
 
                 coreGradeTypes.forEach(type => {
                     const val = studentGrades[type];
                     const style = (type.includes('Avg') || type.includes('Result') || type.includes('Effort')) ? 'style="background:#eafaf1; font-weight:bold;"' : '';
-                    html += `<td ${style}>${val !== undefined ? val : '0'}</td>`;
+                    html += `<td ${style}>${val !== undefined && val !== '' ? H(val) : '—'}</td>`;
                 });
             });
 
@@ -2090,8 +2004,8 @@ async function getGradesReportBySection() {
                 if (type === 'Total_Effort') {
                     html += `<td style="background: #fff3cd; font-weight: bold; color: #d63384;">${totalEffortSum.toFixed(1)}</td>`;
                 } else if (type === 'Avg_Effort') {
-                    const avg = subjectCount > 0 ? (totalEffortSum / subjectCount) : 0;
-                    html += `<td style="background: #fff3cd; font-weight: bold; color: #d63384;">${avg.toFixed(2)}</td>`;
+                    const avg = subjectCount > 0 ? (totalEffortSum / subjectCount).toFixed(2) : '—';
+                    html += `<td style="background: #fff3cd; font-weight: bold; color: #d63384;">${avg}</td>`;
                 }
             });
 
@@ -2148,13 +2062,13 @@ function renderSubmissionStatusReport(items, containerId, sheetName) {
                           (item.telegramStatus.includes('فشل') || item.telegramStatus === 'جاهز للإرسال الآلي');
 
         html += `<tr>
-            <td>${item.teacher}</td>
-            <td>${item.class}</td>
-            <td>${item.subject}</td>
-            <td>${item.status}</td>
-            <td style="color: ${statusColor}; font-weight: bold;">${item.telegramStatus}</td>
+            <td>${H(item.teacher)}</td>
+            <td>${H(item.class)}</td>
+            <td>${H(item.subject)}</td>
+            <td>${H(item.status)}</td>
+            <td style="color: ${statusColor}; font-weight: bold;">${H(item.telegramStatus)}</td>
             <td>
-                <button onclick="manualSend('${item.id}', '${sheetName}', this)" 
+                <button onclick="manualSend('${H(item.id)}', '${sheetName}', this)" 
                         class="button btn-telegram" 
                         style="padding: 5px 10px; font-size: 0.8em;"
                         ${!canBeSent ? 'disabled' : ''}
@@ -2238,19 +2152,19 @@ async function loadAllUsers() {
         
         result.users.forEach(user => {
             const roleBadge = user.role === 'مدرس' ? 'background:#17a2b8' : (user.role === 'إداري' ? 'background:#dc3545' : 'background:#6c757d');
-            const classInfo = user.role === 'طالب' ? `<strong>${user.class}</strong><br><small>شعبة: ${user.section}</small>` : '-';
+            const classInfo = user.role === 'طالب' ? `<strong>${H(user.class)}</strong><br><small>شعبة: ${H(user.section)}</small>` : '-';
             
             html += `<tr>
-                <td><img src="${user.profilePic}" style="width: 45px; height: 45px; border-radius: 50%; object-fit: cover; border: 2px solid #ddd;"></td>
-                <td style="font-weight:bold; color:#555;">${user.userId}</td>
-                <td><strong>${user.fullName}</strong><br><span style="display:inline-block; padding:2px 8px; border-radius:12px; color:white; font-size:0.8em; ${roleBadge}">${user.role}</span></td>
+                <td><img src="${H(user.profilePic)}" style="width: 45px; height: 45px; border-radius: 50%; object-fit: cover; border: 2px solid #ddd;"></td>
+                <td style="font-weight:bold; color:#555;">${H(user.userId)}</td>
+                <td><strong>${H(user.fullName)}</strong><br><span style="display:inline-block; padding:2px 8px; border-radius:12px; color:white; font-size:0.8em; ${roleBadge}">${H(user.role)}</span></td>
                 <td>${classInfo}</td>
-                <td><span style="color:${user.status==='نشط'?'green':'red'}; font-weight:bold;">${user.status}</span></td>
-                <td>${user.role === 'مدرس' ? `<label class="switch"><input type="checkbox" class="permission-toggle" data-userid="${user.userId}" data-permission="canRecordAbsence" ${user.canRecordAbsence ? 'checked' : ''}><span class="slider round"></span></label>` : '-'}</td>
-                <td>${user.role === 'مدرس' ? `<label class="switch"><input type="checkbox" class="permission-toggle" data-userid="${user.userId}" data-permission="canUseMasterExcel" ${user.canUseMasterExcel ? 'checked' : ''}><span class="slider round"></span></label>` : '-'}</td>
+                <td><span style="color:${user.status==='نشط'?'green':'red'}; font-weight:bold;">${H(user.status)}</span></td>
+                <td>${user.role === 'مدرس' ? `<label class="switch"><input type="checkbox" class="permission-toggle" data-userid="${H(user.userId)}" data-permission="canRecordAbsence" ${user.canRecordAbsence ? 'checked' : ''}><span class="slider round"></span></label>` : '-'}</td>
+                <td>${user.role === 'مدرس' ? `<label class="switch"><input type="checkbox" class="permission-toggle" data-userid="${H(user.userId)}" data-permission="canUseMasterExcel" ${user.canUseMasterExcel ? 'checked' : ''}><span class="slider round"></span></label>` : '-'}</td>
                 <td>
                     <button class="button" style="padding: 5px 10px; font-size: 0.85em; margin-bottom:3px;" onclick="document.getElementById('searchUserId').value='${user.userId}'; loadUserForEditing();"><i class="fas fa-edit"></i> تعديل</button>
-                    ${user.role === 'مدرس' ? `<button class="button btn-publish" style="padding: 5px 10px; font-size: 0.85em;" onclick="openTeacherAssignments('${user.userId}', '${user.fullName}')"><i class="fas fa-tasks"></i> المهام</button>` : ''}
+                    ${user.role === 'مدرس' ? `<button class="button btn-publish" style="padding: 5px 10px; font-size: 0.85em;" onclick="openTeacherAssignments(this.dataset.u, this.dataset.n)" data-u="${H(user.userId)}" data-n="${H(user.fullName)}"><i class="fas fa-tasks"></i> المهام</button>` : ''}
                 </td>
             </tr>`;
         });
@@ -2558,18 +2472,17 @@ async function downloadExcelTemplate() {
         const g = result.grades[s.studentId] || {};
         data.push([
             s.studentId, s.name, s.section,
-            g.Term1_Month1?.grade || '', g.Term1_Month2?.grade || '', g.Term1_Month3?.grade || '', g.Term1_Avg?.grade || '',
-            g.MidYear_Exam?.grade || '',
-            g.Term2_Month1?.grade || '', g.Term2_Month2?.grade || '', g.Term2_Month3?.grade || '', g.Term2_Avg?.grade || '',
-            g.Yearly_Effort?.grade || '', g.Final_Exam?.grade || '', g.Final_Result?.grade || ''
+            g.Term1_Month1?.grade ?? '', g.Term1_Month2?.grade ?? '', g.Term1_Month3?.grade ?? '', g.Term1_Avg?.grade ?? '',
+            g.MidYear_Exam?.grade ?? '',
+            g.Term2_Month1?.grade ?? '', g.Term2_Month2?.grade ?? '', g.Term2_Month3?.grade ?? '', g.Term2_Avg?.grade ?? '',
+            g.Yearly_Effort?.grade ?? '', g.Final_Exam?.grade ?? '', g.Final_Result?.grade ?? ''
         ]);
     });
 
     const ws = XLSX.utils.aoa_to_sheet(data);
-    if(!ws['!views']) ws['!views'] = [];
-    ws['!views'][0] = { rightToLeft: true }; 
 
     const wb = XLSX.utils.book_new();
+    wb.Workbook = { Views: [{ RTL: true }] };   // الورقة من اليمين إلى اليسار
     XLSX.utils.book_append_sheet(wb, ws, "الدرجات");
     XLSX.writeFile(wb, `درجات_${studentClass}_${subject}.xlsx`);
     Swal.close();
@@ -2601,36 +2514,12 @@ async function handleExcelUpload(e) {
             const studentId = String(row[0]);
             const grades = {};
 
-            const getVal = (idx) => (row[idx] !== undefined && row[idx] !== null && String(row[idx]).trim() !== '') ? Number(row[idx]) : '';
+            const getVal = (idx) => (row[idx] !== undefined && row[idx] !== null && String(row[idx]).trim() !== '') ? (String(row[idx]).trim() === 'غ' ? 'غ' : Number(row[idx])) : '';
 
             let m1_1 = getVal(3), m2_1 = getVal(4), m3_1 = getVal(5), avg_1 = getVal(6);
             let mid = getVal(7);
             let m1_2 = getVal(8), m2_2 = getVal(9), m3_2 = getVal(10), avg_2 = getVal(11);
             let yearly = getVal(12), final_exam = getVal(13), final_result = getVal(14);
-
-            if (avg_1 === '') {
-                let sum = 0, count = 0;
-                if(m1_1 !== '') { sum += m1_1; count++; }
-                if(m2_1 !== '') { sum += m2_1; count++; }
-                if(m3_1 !== '') { sum += m3_1; count++; }
-                if (count > 0) avg_1 = Math.round(sum / count);
-            }
-
-            if (avg_2 === '') {
-                let sum = 0, count = 0;
-                if(m1_2 !== '') { sum += m1_2; count++; }
-                if(m2_2 !== '') { sum += m2_2; count++; }
-                if(m3_2 !== '') { sum += m3_2; count++; }
-                if (count > 0) avg_2 = Math.round(sum / count);
-            }
-
-            if (yearly === '' && avg_1 !== '' && mid !== '' && avg_2 !== '') {
-                yearly = Math.round((avg_1 + mid + avg_2) / 3);
-            }
-
-            if (final_result === '' && yearly !== '' && final_exam !== '') {
-                final_result = Math.round((yearly + final_exam) / 2);
-            }
 
             if(m1_1 !== '') grades.Term1_Month1 = m1_1;
             if(m2_1 !== '') grades.Term1_Month2 = m2_1;
@@ -2653,6 +2542,11 @@ async function handleExcelUpload(e) {
             }
         }
 
+        const wrong = gradesPayload.filter(p => Object.values(p.grades).some(v => v !== 'غ' && (isNaN(v) || v < 0 || v > 100))).length;
+        if (wrong) {
+            e.target.value = '';
+            return alert('خطأ في الملف: درجات ' + wrong + ' طالب ليست أرقاماً بين 0 و100 ولا «غ» للغائب. صحّحها ثم أعد الرفع.');
+        }
         if(gradesPayload.length === 0) {
             e.target.value = '';
             return alert('لم يتم العثور على درجات في الملف.');
@@ -2663,7 +2557,7 @@ async function handleExcelUpload(e) {
         e.target.value = ''; 
 
         if (result.success) {
-            Swal.fire('نجاح', 'تم رفع وحساب الدرجات وإرسالها للمراجعة بنجاح.', 'success');
+            Swal.fire('نجاح', result.message, 'success');
             const sec = document.getElementById('teacherSections').value;
             if(sec) loadStudentsForGrading();
         } else {
@@ -2736,10 +2630,9 @@ async function downloadMasterExcel() {
 
     const ws = XLSX.utils.aoa_to_sheet(data);
     ws['!merges'] = merges; 
-    if(!ws['!views']) ws['!views'] = [];
-    ws['!views'][0] = { rightToLeft: true }; 
 
     const wb = XLSX.utils.book_new();
+    wb.Workbook = { Views: [{ RTL: true }] };   // الورقة من اليمين إلى اليسار
     XLSX.utils.book_append_sheet(wb, ws, "الشيت_الشامل");
     XLSX.writeFile(wb, `الشيت_الشامل_${studentClass}_${studentSection}.xlsx`);
     Swal.close();
@@ -2802,7 +2695,7 @@ async function handleMasterExcelUpload(e) {
                         if (!studentSubjectGrades[map.subject]) {
                             studentSubjectGrades[map.subject] = {};
                         }
-                        studentSubjectGrades[map.subject][map.type] = Number(val);
+                        studentSubjectGrades[map.subject][map.type] = String(val).trim() === 'غ' ? 'غ' : Number(val);
                     }
                 }
                 
@@ -2817,6 +2710,11 @@ async function handleMasterExcelUpload(e) {
                 }
             }
 
+            const wrong = gradesPayload.filter(p => Object.values(p.grades).some(v => v !== 'غ' && (isNaN(v) || v < 0 || v > 100))).length;
+            if (wrong) {
+                e.target.value = '';
+                return alert('خطأ في الملف: ' + wrong + ' درجة ليست أرقاماً بين 0 و100 ولا «غ» للغائب. صحّحها ثم أعد الرفع.');
+            }
             if (gradesPayload.length === 0) {
                 e.target.value = '';
                 return alert('لم يتم العثور على أي درجات جديدة في الملف. تأكد من تعبئة الدرجات تحت الأعمدة الصحيحة.');
@@ -2828,7 +2726,7 @@ async function handleMasterExcelUpload(e) {
             e.target.value = ''; 
 
             if (result.success) {
-                Swal.fire('نجاح', 'تم رفع الملف بنجاح! تم حفظ التعديلات الجديدة وتجاهل الدرجات التي لم تتغير.', 'success');
+                Swal.fire('نجاح', result.message, 'success');
             } else {
                 Swal.fire('خطأ', result.message, 'error');
             }
@@ -2955,40 +2853,8 @@ function changeSubjectOrder(className, subject, newOrderStr) {
     }
 }
 
-async function saveAcademicStructure() {
-    Swal.fire({ title: 'جاري الحفظ...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
-    const res = await callApi('updateSchoolStructure', { structure: window.academicStructure });
-    if(res.success) {
-        Swal.fire('نجاح', res.message, 'success');
-        setTimeout(() => location.reload(), 1500);
-    }
-}
 
-function renderClassSubjectMapping() {
-    const selectedClass = document.getElementById('classSubjectMapper').value;
-    const container = document.getElementById('classSubjectMappingContainer');
-    if(!selectedClass) { container.innerHTML = '<p style="color: #888;">الرجاء اختيار صف لعرض المواد...</p>'; return; }
-    
-    const s = window.academicStructure;
-    if(!s.classSubjects[selectedClass]) s.classSubjects[selectedClass] = [...s.globalSubjects];
-    
-    const classSubjs = s.classSubjects[selectedClass];
-    
-    container.innerHTML = s.globalSubjects.map(subj => {
-        const isChecked = classSubjs.includes(subj) ? 'checked' : '';
-        return `<label style="padding: 10px; border: 1px solid #eee; border-radius: 5px; background: ${isChecked?'#eafaf1':'#fff'}; cursor:pointer;">
-            <input type="checkbox" value="${subj}" onchange="toggleSubjectForClass('${selectedClass}', '${subj}', this.checked)" ${isChecked}> ${subj}
-        </label>`;
-    }).join('');
-}
 
-function toggleSubjectForClass(className, subject, isChecked) {
-    let arr = window.academicStructure.classSubjects[className] || [];
-    if(isChecked && !arr.includes(subject)) arr.push(subject);
-    else if(!isChecked) arr = arr.filter(s => s !== subject);
-    window.academicStructure.classSubjects[className] = arr;
-    renderClassSubjectMapping();
-}
 
 async function saveAcademicStructure() {
     Swal.fire({ title: 'جاري الحفظ...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
@@ -3086,7 +2952,7 @@ function renderTeacherAssignmentsTable() {
     }
     tbody.innerHTML = currentTeacherAssignments.map((a, idx) => `
         <tr>
-            <td>${a.class}</td><td>${a.section}</td><td>${a.subject}</td><td style="font-weight:bold; color:#dc3545;">${a.periods || 2} حصص</td>
+            <td>${H(a.class)}</td><td>${H(a.section)}</td><td>${H(a.subject)}</td><td style="font-weight:bold; color:#dc3545;">${a.periods || 2} حصص</td>
             <td><button onclick="removeTeacherAssignment(${idx})" class="button btn-reject" style="padding: 5px; font-size: 0.8em;"><i class="fas fa-trash"></i> حذف</button></td>
         </tr>
     `).join('');

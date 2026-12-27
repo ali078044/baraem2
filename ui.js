@@ -70,7 +70,7 @@
     if (!box) return;
     var brand = document.createElement('div');
     brand.className = 'login-brand';
-    brand.innerHTML = '<span class="app-mark">' + MARK + '</span><span><b>' + SCHOOL_NAME + '</b><small>تسجيل الدخول للطلاب والمدرسين والإدارة</small></span>';
+    brand.innerHTML = '<span class="app-mark">' + MARK + '</span><span><b>' + SCHOOL_NAME + '</b><small>تسجيل الدخول للمدرسين والإدارة</small></span>';
     box.insertBefore(brand, box.firstChild);
     var pw = document.getElementById('password');
     if (pw && pw.parentNode) {

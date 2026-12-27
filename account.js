@@ -31,7 +31,7 @@
     const d = dialog(`
       <div class="acc-icon" aria-hidden="true">✉️</div>
       <h2>${current ? 'تغيير بريد Gmail' : 'أكمل معلومات حسابك'}</h2>
-      <p class="acc-lead">${current ? 'بريدك المربوط حالياً: <b dir="ltr">' + esc(current) + '</b>' : 'اربط بريد <b>Gmail</b> الخاص بك بحسابك.'} نرسل إليه رمزاً إذا نسيت كلمة المرور، ويمكنك الدخول به أيضاً.</p>
+      <p class="acc-lead">${current ? 'بريدك المربوط حالياً: <b dir="ltr">' + esc(current) + '</b>' : 'اربط بريد <b>Gmail</b> الخاص بك بحسابك.'} نرسل إليه رمزاً إذا نسيت كلمة المرور، ويمكنك الدخول به أيضاً. يجوز ربط البريد نفسه بأكثر من حساب.</p>
       <div class="acc-step" data-s="1">
         <label for="accMail">بريد Gmail</label>
         <input id="accMail" type="email" dir="ltr" inputmode="email" autocomplete="email" placeholder="name@gmail.com">
@@ -114,7 +114,7 @@
     if (!r || !r.success) return;            // الخادم قديم أو لا اتصال: لا شيء
     state.gmail = r.gmail || '';
     paintFoot();
-    if (!state.gmail && !ss.get('gmailLater')) linkDialog('');
+    // الربط اختياري: زر في القائمة فقط، بدون نافذة تعترض المستخدم
   }
 
   /* ---------------- صفحة الدخول: نسيت كلمة المرور ---------------- */
@@ -123,9 +123,9 @@
       <div class="acc-icon" aria-hidden="true">🔑</div>
       <h2>استعادة كلمة المرور</h2>
       <div class="acc-step" data-s="1">
-        <p class="acc-lead">اكتب بريد الدخول أو بريد Gmail المربوط بحسابك، وسنرسل رمزاً إلى Gmail.</p>
-        <label for="fpLogin">البريد</label>
-        <input id="fpLogin" type="email" dir="ltr" autocomplete="username" placeholder="name@gmail.com">
+        <p class="acc-lead">اكتب اسم الدخول (مثل ali) أو بريد Gmail المربوط بحسابك، وسنرسل رمزاً إلى Gmail.</p>
+        <label for="fpLogin">اسم الدخول أو Gmail</label>
+        <input id="fpLogin" type="text" dir="ltr" autocapitalize="none" autocomplete="username" placeholder="ali@baraem.com">
         <button type="button" class="button btn-publish" id="fpSend">إرسال الرمز</button>
       </div>
       <div class="acc-step" data-s="2" hidden>
@@ -149,7 +149,7 @@
     let login = '';
     const send = async () => {
       login = d.$('#fpLogin').value.trim().toLowerCase();
-      if (!login) { msg(m, 'اكتب البريد.'); return; }
+      if (!login) { msg(m, 'اكتب اسم الدخول.'); return; }
       const b = d.$('#fpSend'); busy(b, true, 'جارِ الإرسال…');
       const r = await callApi('forgotPassword', { login });
       busy(b, false, 'إرسال الرمز');

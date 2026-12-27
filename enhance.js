@@ -58,12 +58,22 @@
     const list = (homework || []).slice().sort(byIsoDesc);
     if (!list.length) { box.innerHTML = '<p class="empty-note">لا توجد واجبات حالياً.</p>'; return; }
     box.innerHTML = list.map(hw => `
-      <div class="card hw-card ${isNew(hw.iso) ? 'is-new' : ''}">
+      <div class="card hw-card ${isNew(hw.iso) ? 'is-new' : ''}" data-hw="${esc(hw.id)}">
         <div class="hw-head"><b>${esc(hw.subject)}</b>${isNew(hw.iso) ? '<span class="new-badge">جديد</span>' : ''}</div>
         <p>${esc(hw.content).replace(/\n/g, '<br>')}</p>
         <small>${dateLabel(hw.iso, hw.date)}${hw.teacher ? ' · ' + esc(hw.teacher) : ''}</small>
       </div>`).join('');
-    list.forEach(hw => { if (hw.id && typeof callApi === 'function') callApi('trackItemView', { itemId: hw.id, itemType: 'homework' }); });
+    // تُحسب المشاهدة عندما يظهر الواجب فعلاً على الشاشة، ومرة واحدة لكل جهاز
+    const KEY = 'seenHw'; let seen = {}; try { seen = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (x) {}
+    const uid = (JSON.parse(localStorage.getItem('userData') || '{}') || {}).userId;
+    const io = 'IntersectionObserver' in window && new IntersectionObserver(es => es.forEach(en => {
+      if (!en.isIntersecting) return;
+      io.unobserve(en.target);
+      const id = en.target.dataset.hw, k = uid + '|' + id; if (!id || seen[k]) return;
+      seen[k] = 1; try { localStorage.setItem(KEY, JSON.stringify(seen)); } catch (x) {}
+      callApi('trackItemView', { itemId: id, itemType: 'homework' });
+    }), { threshold: 0.5 });
+    if (io) box.querySelectorAll('[data-hw]').forEach(x => io.observe(x));
   };
 
   /* ---------------- الطالب: الغياب والمكتبة الأحدث أولاً ---------------- */
