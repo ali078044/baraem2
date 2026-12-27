@@ -699,3 +699,8 @@ input.ge-in.bad{background:var(--bad-soft);border-color:var(--bad)!important;col
 
 .ge-abs{min-height:48px;white-space:nowrap;background:var(--bad-soft);border-color:var(--bad);color:var(--bad);font-weight:600;margin-right:auto}
 .ge-abs[hidden]{display:none}
+
+@media (max-width:700px){.ge.four .ge-head,.ge.four .ge-row{grid-template-columns:1.1rem minmax(5.6rem,1fr) repeat(4,2.95rem);gap:4px;padding:5px 5px}.ge.four .ge-head{font-size:.74rem}.ge.four .ge-name{font-size:.86rem}.ge.four input.ge-in,.ge.four .ge-out{font-size:1.02rem!important}}
+.split-set{border:1px solid var(--line);border-radius:var(--r);background:var(--teal-soft);margin-bottom:14px;padding:12px 14px}
+.split-set .setting-item{border:0;padding:0;margin:0;background:none}
+.split-set p{margin:8px 0 0}

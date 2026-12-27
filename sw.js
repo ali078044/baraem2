@@ -1,8 +1,8 @@
 // عامل الخدمة: يفتح التطبيق بسرعة، ويستقبل إشعارات الهاتف حتى والمنصة مغلقة.
 // طلبات الخادم (Google Apps Script) لا تُحفظ أبداً.
-const C = 'baraem-v8';
+const C = 'baraem-v9';
 const FILES = ['./', 'index.html', 'StudentInterface.html', 'TeacherInterface.html', 'AdminInterface.html',
-  'style.css?v=7', 'ui.js?v=5', 'enhance.js?v=3', 'push.js?v=3', 'account.js?v=3', 'modules.js?v=5', 'grades.js?v=1', 'omr.js?v=2', 'vendor/qrcode.js', 'vendor/jsQR.js', 'script.js?v=8', 'manifest.json', 'icon-192.png'];
+  'style.css?v=8', 'ui.js?v=5', 'enhance.js?v=3', 'push.js?v=3', 'account.js?v=3', 'modules.js?v=6', 'grades.js?v=2', 'omr.js?v=2', 'vendor/qrcode.js', 'vendor/jsQR.js', 'script.js?v=9', 'manifest.json', 'icon-192.png'];
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(FILES)).catch(() => {})); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== C).map(x => caches.delete(x))))); self.clients.claim(); });

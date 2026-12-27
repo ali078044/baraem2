@@ -897,13 +897,22 @@
       const keys = Object.keys(r.settings).filter(k => /_Status$/.test(k)).sort((x, y) => rank(x) - rank(y));
       const NAME = ['الفصل الأول — الشهر الأول', 'الفصل الأول — الشهر الثاني', 'الفصل الأول — الشهر الثالث', 'الفصل الأول — السعي (تلقائي)', 'امتحان نصف السنة', 'الفصل الثاني — الشهر الأول', 'الفصل الثاني — الشهر الثاني', 'الفصل الثاني — الشهر الثالث', 'الفصل الثاني — السعي (تلقائي)', 'السعي السنوي (تلقائي)', 'الامتحان النهائي', 'النتيجة النهائية (تلقائي)'];
       const SETS = [['الفصل الأول: الشهران والسعي', ['Term1_Month1', 'Term1_Month2', 'Term1_Avg']], ['نصف السنة', ['MidYear_Exam']], ['الفصل الثاني: الشهران والسعي', ['Term2_Month1', 'Term2_Month2', 'Term2_Avg']], ['السعي السنوي', ['Yearly_Effort']], ['إغلاق الكل', []]];
-      box.innerHTML = `<p class="muted">الشهر المفتوح يظهر للمدرس للإدخال. الشهر المغلق يظهر للاطلاع فقط إن كانت فيه درجات. السعي يُحسب تلقائياً ويُقرَّب لأقرب رقم صحيح.</p><div class="ge-tools"><span class="muted">افتح بضغطة وأغلق الباقي:</span>${SETS.map((x, i) => `<button type="button" class="ge-chip" data-set="${i}">${x[0]}</button>`).join('')}</div>` + keys.map(k => `<div class="setting-item"><label>${esc(NAME[rank(k)] || r.settings[k].description)}</label><label class="switch"><input type="checkbox" data-key="${k}" ${r.settings[k].value === 'مفتوح' ? 'checked' : ''}><span class="slider round"></span></label></div>`).join('');
+      const split = !!(r.settings.Oral_Written_Mode && r.settings.Oral_Written_Mode.value === 'مفتوح');
+      const splitText = on => on ? 'مفتوح: المدرس يكتب الشفوي من 100 والتحريري من 100، ودرجة الشهر معدلهما، والسعي بعدها تلقائياً.' : 'مغلق: المدرس يكتب درجة الشهر مباشرة، والسعي تلقائياً.';
+      box.innerHTML = `<div class="split-set"><div class="setting-item"><label for="splitMode"><b>درجة الشهر = شفوي + تحريري</b></label><label class="switch"><input type="checkbox" id="splitMode" ${split ? 'checked' : ''}><span class="slider round"></span></label></div><p class="muted" id="splitText">${splitText(split)}</p></div><p class="muted">الشهر المفتوح يظهر للمدرس للإدخال. الشهر المغلق يظهر للاطلاع فقط إن كانت فيه درجات. السعي يُحسب تلقائياً ويُقرَّب لأقرب رقم صحيح.</p><div class="ge-tools"><span class="muted">افتح بضغطة وأغلق الباقي:</span>${SETS.map((x, i) => `<button type="button" class="ge-chip" data-set="${i}">${x[0]}</button>`).join('')}</div>` + keys.map(k => `<div class="setting-item"><label>${esc(NAME[rank(k)] || r.settings[k].description)}</label><label class="switch"><input type="checkbox" data-key="${k}" ${r.settings[k].value === 'مفتوح' ? 'checked' : ''}><span class="slider round"></span></label></div>`).join('');
       $$('[data-set]', box).forEach(b => b.onclick = async () => {
         const on = SETS[+b.dataset.set][1], p = {};
         keys.forEach(k => { p[k] = on.indexOf(k.replace(/_Status$/, '')) > -1 ? 'مفتوح' : 'مغلق'; });
         const x = await api('updateSystemSettings', p);
         if (x.success) { say('تم.'); window.loadSystemSettings(); }
       });
+      $('#splitMode', box).onchange = async e => {
+        const t = e.target; t.disabled = true;
+        const x = await api('updateSystemSettings', { Oral_Written_Mode: t.checked ? 'مفتوح' : 'مغلق' });
+        t.disabled = false;
+        if (!x.success) { t.checked = !t.checked; return; }
+        $('#splitText', box).textContent = splitText(t.checked); say('تم.');
+      };
       $$('input[data-key]', box).forEach(t => t.onchange = () => api('updateSystemSettings', { [t.dataset.key]: t.checked ? 'مفتوح' : 'مغلق' }));
     };
   }

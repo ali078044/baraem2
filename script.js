@@ -1732,7 +1732,7 @@ async function loadPendingGrades() {
     const sheetId = sheetName.replace(/[_\.]/g, '-');
     
     if (result.success && result.items.length > 0) {
-        container.innerHTML = `<div class="table-responsive"><table class="data-table"><thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>الطالب</th><th>المادة</th><th>نوع الدرجة</th><th>التغييرات</th><th>المدرس</th></tr></thead><tbody>${result.items.map(g => `<tr><td><input type="checkbox" class="checkbox-${sheetId}" value="${H(g.id)}"></td><td>${H(g.studentName)}<br><small>${H(g.cls)}</small></td><td>${H(g.subject)}</td><td>${H(ARABIC_GRADE_MAP[g.gradeType] || g.gradeType)}</td><td><div class="changes-details"><span class="old-value">${g.changes.old === '' || g.changes.old === undefined ? '(فارغ)' : H(g.changes.old)}</span> &rarr; <span class="new-value">${H(g.changes.new)}</span></div></td><td>${H(g.teacher)}</td></tr>`).join('')}</tbody></table></div>
+        container.innerHTML = `<div class="table-responsive"><table class="data-table"><thead><tr><th><input type="checkbox" id="selectAll-${sheetId}"></th><th>الطالب</th><th>المادة</th><th>نوع الدرجة</th><th>التغييرات</th><th>المدرس</th></tr></thead><tbody>${result.items.map(g => `<tr><td><input type="checkbox" class="checkbox-${sheetId}" value="${H(g.id)}"></td><td>${H(g.studentName)}<br><small>${H(g.cls)}</small></td><td>${H(g.subject)}</td><td>${H(ARABIC_GRADE_MAP[g.gradeType] || g.gradeType)}${g.parts ? '<br><small>' + H(g.parts) + '</small>' : ''}</td><td><div class="changes-details"><span class="old-value">${g.changes.old === '' || g.changes.old === undefined ? '(فارغ)' : H(g.changes.old)}</span> &rarr; <span class="new-value">${H(g.changes.new)}</span></div></td><td>${H(g.teacher)}</td></tr>`).join('')}</tbody></table></div>
         ${getApprovalControls(sheetName)}`;
     } else { container.innerHTML = '<p>لا توجد درجات بانتظار الموافقة.</p>'; }
 }
@@ -2456,6 +2456,13 @@ function attachGradeCalculators() {
     });
 }
 
+// أعمدة ملف الإكسل بالترتيب: [النوع، العنوان]. مع الشفوي والتحريري يسبق كلَّ شهر عموداه
+function excelGradeCols(split) {
+    const base = [['Term1_Month1', 'ش1 (ف1)'], ['Term1_Month2', 'ش2 (ف1)'], ['Term1_Month3', 'ش3 (ف1)'], ['Term1_Avg', 'السعي (ف1)'], ['MidYear_Exam', 'نصف السنة'], ['Term2_Month1', 'ش1 (ف2)'], ['Term2_Month2', 'ش2 (ف2)'], ['Term2_Month3', 'ش3 (ف2)'], ['Term2_Avg', 'السعي (ف2)'], ['Yearly_Effort', 'السعي السنوي'], ['Final_Exam', 'الدفتر النهائي'], ['Final_Result', 'الدرجة النهائية']];
+    if (!split) return base;
+    return [].concat(...base.map(c => /_Month/.test(c[0]) ? [[c[0] + '_Oral', 'شفوي ' + c[1]], [c[0] + '_Written', 'تحريري ' + c[1]], [c[0], c[1] + ' تلقائي']] : [c]));
+}
+
 async function downloadExcelTemplate() {
     const studentClass = document.getElementById('teacherClasses').value;
     const subject = document.getElementById('teacherSubjects').value;
@@ -2466,17 +2473,11 @@ async function downloadExcelTemplate() {
     const result = await callApi('getStudentsForExcel', { studentClass, subject });
     if (!result.success) return Swal.fire('خطأ', result.message, 'error');
 
-    const data = [['ID الطالب', 'اسم الطالب', 'الشعبة', 'ش1 (ف1)', 'ش2 (ف1)', 'ش3 (ف1)', 'السعي (ف1)', 'نصف السنة', 'ش1 (ف2)', 'ش2 (ف2)', 'ش3 (ف2)', 'السعي (ف2)', 'السعي السنوي', 'الدفتر النهائي', 'الدرجة النهائية']];
-
+    const cols = excelGradeCols(result.split);
+    const data = [['ID الطالب', 'اسم الطالب', 'الشعبة'].concat(cols.map(c => c[1]))];
     result.students.forEach(s => {
         const g = result.grades[s.studentId] || {};
-        data.push([
-            s.studentId, s.name, s.section,
-            g.Term1_Month1?.grade ?? '', g.Term1_Month2?.grade ?? '', g.Term1_Month3?.grade ?? '', g.Term1_Avg?.grade ?? '',
-            g.MidYear_Exam?.grade ?? '',
-            g.Term2_Month1?.grade ?? '', g.Term2_Month2?.grade ?? '', g.Term2_Month3?.grade ?? '', g.Term2_Avg?.grade ?? '',
-            g.Yearly_Effort?.grade ?? '', g.Final_Exam?.grade ?? '', g.Final_Result?.grade ?? ''
-        ]);
+        data.push([s.studentId, s.name, s.section].concat(cols.map(c => g[c[0]]?.grade ?? '')));
     });
 
     const ws = XLSX.utils.aoa_to_sheet(data);
@@ -2506,6 +2507,7 @@ async function handleExcelUpload(e) {
         const worksheet = workbook.Sheets[firstSheetName];
         const rows = XLSX.utils.sheet_to_json(worksheet, {header: 1});
 
+        const split = /شفوي/.test(String((rows[0] || [])[3] || '')), cols = excelGradeCols(split);
         const gradesPayload = [];
         for (let i = 1; i < rows.length; i++) {
             const row = rows[i];
@@ -2516,26 +2518,11 @@ async function handleExcelUpload(e) {
 
             const getVal = (idx) => (row[idx] !== undefined && row[idx] !== null && String(row[idx]).trim() !== '') ? (String(row[idx]).trim() === 'غ' ? 'غ' : Number(row[idx])) : '';
 
-            let m1_1 = getVal(3), m2_1 = getVal(4), m3_1 = getVal(5), avg_1 = getVal(6);
-            let mid = getVal(7);
-            let m1_2 = getVal(8), m2_2 = getVal(9), m3_2 = getVal(10), avg_2 = getVal(11);
-            let yearly = getVal(12), final_exam = getVal(13), final_result = getVal(14);
-
-            if(m1_1 !== '') grades.Term1_Month1 = m1_1;
-            if(m2_1 !== '') grades.Term1_Month2 = m2_1;
-            if(m3_1 !== '') grades.Term1_Month3 = m3_1;
-            if(avg_1 !== '') grades.Term1_Avg = avg_1;
-
-            if(mid !== '') grades.MidYear_Exam = mid;
-
-            if(m1_2 !== '') grades.Term2_Month1 = m1_2;
-            if(m2_2 !== '') grades.Term2_Month2 = m2_2;
-            if(m3_2 !== '') grades.Term2_Month3 = m3_2;
-            if(avg_2 !== '') grades.Term2_Avg = avg_2;
-
-            if(yearly !== '') grades.Yearly_Effort = yearly;
-            if(final_exam !== '') grades.Final_Exam = final_exam;
-            if(final_result !== '') grades.Final_Result = final_result;
+            cols.forEach((c, n) => {
+                if (split && /_Month[123]$/.test(c[0])) return;      // درجة الشهر يحسبها البرنامج
+                const v = getVal(n + 3);
+                if (v !== '') grades[c[0]] = v;
+            });
 
             if(Object.keys(grades).length > 0) {
                 gradesPayload.push({ studentId, grades });
