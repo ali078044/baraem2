@@ -43,7 +43,7 @@
     var isApi = /script\.google(usercontent)?\.com/.test(String(url && url.url || url));
     if (!isApi) return realFetch.apply(this, arguments);
     var body = arguments[1] && arguments[1].body;
-    var quiet = /"action":"(getNotifications|trackItemView|markNotificationsRead|registerPushToken)"/.test(String(body || ''));
+    var quiet = /^\{"action":"(getNotifications|trackItemView|markNotificationsRead|registerPushToken|getMyGmail)"|^\{"action":"\w+","quiet":true/.test(String(body || ''));
     if (!quiet) { pending++; loadingUI(true); }
     var done = function () { if (!quiet && --pending <= 0) { pending = 0; loadingUI(false); } };
     return realFetch.apply(this, arguments).then(function (r) { done(); return r; }, function (e) { done(); throw e; });

@@ -881,7 +881,7 @@
         const x = await api('handleExamResults', { examId: id, action: b.dataset.pe });
         if (x.success) { say(x.message); load(); }
       });
-      document.addEventListener('DOMContentLoaded', () => setTimeout(load, 400));
+      document.addEventListener('DOMContentLoaded', () => setTimeout(load, 0));
       window.addEventListener('deeplink', ev => { if ((ev.detail || {}).tab === 'pendingTab') load(); });
     }
   }

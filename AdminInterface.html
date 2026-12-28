@@ -152,7 +152,7 @@
             #weeklyScheduleContainer { overflow-x: auto; }
         }
     </style>
-    <link rel="stylesheet" href="style.css?v=8">
+    <link rel="stylesheet" href="style.css?v=9">
 </head>
 <body class="admin-page">
     <header class="header">
@@ -291,6 +291,8 @@
                         <label><input type="checkbox" value="Yearly_Effort" class="report-col-cb" checked> السعي السنوي</label>
                         <label><input type="checkbox" value="Final_Exam" class="report-col-cb"> النهائي</label>
                         <label><input type="checkbox" value="Final_Result" class="report-col-cb" checked> الدرجة النهائية</label>
+                        <label class="gr-opt"><input type="checkbox" value="Oral" class="report-part-cb"> إظهار الشفوي</label>
+                        <label class="gr-opt"><input type="checkbox" value="Written" class="report-part-cb"> إظهار التحريري</label>
                         <label style="color: #d63384; font-weight: bold;"><input type="checkbox" value="Total_Effort" class="report-col-cb"> مجموع السعي</label>
                         <label style="color: #d63384; font-weight: bold;"><input type="checkbox" value="Avg_Effort" class="report-col-cb"> معدل السعي</label>
                     </div>
@@ -630,15 +632,15 @@
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-    <script src="ui.js?v=5"></script>
-    <script src="script.js?v=9"></script>
+    <script async src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="ui.js?v=6"></script>
+    <script src="script.js?v=10"></script>
     <script src="push-config.js"></script>
     <script src="enhance.js?v=3"></script>
     <script src="vendor/qrcode.js"></script>
     <script src="vendor/jsQR.js"></script>
     <script src="omr.js?v=2"></script>
-    <script src="modules.js?v=6"></script>
+    <script src="modules.js?v=7"></script>
     <script src="push.js?v=3"></script>
     <script src="account.js?v=3"></script>
 </body>

@@ -19,6 +19,21 @@
     eval: { tab: 'evaluationsTab', subject: true, go: () => window.loadStudentsForEvaluation() },
     lib: { tab: 'libraryTab', subject: true, noSection: true }
   };
+  // (سرعة) قوائم صفوف المدرس تُحمَّل بصمت بعد فتح الصفحة، فيفتح الصف فوراً. صالحة دقيقتين
+  const warm = {}, warmKey = q => [q.studentClass, q.studentSection, q.subject].join('|');
+  function warmUp(items) {
+    if (!window.prefetchApi) return;
+    items.slice(0, 20).forEach(x => {
+      const q = { studentClass: x.cls, studentSection: x.sec, subject: x.subject };
+      if (!warm[warmKey(q)]) warm[warmKey(q)] = { at: Date.now(), p: window.prefetchApi('getStudentsForGrading', q) };
+    });
+  }
+  async function takeWarm(q) {
+    const k = warmKey(q), w = warm[k];
+    if (!w) return null;
+    delete warm[k];
+    return Date.now() - w.at < 120000 ? w.p : null;
+  }
   function buildPickers() {
     const asg = window.teacherRawAssignments || [];
     const st = window.academicStructure || {};
@@ -54,6 +69,7 @@
       };
       $$('button', el).forEach(b => { b.onclick = () => choose(b); });
       if (items.length === 1 && !p.go) choose($('button', el));
+      if (prefix === 'teacher') warmUp(items);
     });
   }
   const origSched = window.renderTeacherWeeklySchedules;
@@ -94,14 +110,14 @@
     return x !== null ? x : stored(sid, t);
   }
 
-  window.loadStudentsForGrading = async function () {
+  window.loadStudentsForGrading = async function (ready) {
     const q = { studentClass: $('#teacherClasses').value, studentSection: $('#teacherSections').value, subject: $('#teacherSubjects').value };
     const box = $('#studentsGradeContainer'), btn = $('#submitGradesBtn');
     if (!q.studentClass || !q.studentSection || !q.subject) return alert('الرجاء اختيار الصف أولاً.');
     btn.style.display = 'none';
     const token = {}; window.loadStudentsForGrading.token = token;
     box.innerHTML = '<p class="empty-note">جاري تحميل الطلاب…</p>';
-    const r = await callApi('getStudentsForGrading', q);
+    const r = (ready && ready.students && ready) || await takeWarm(q) || await callApi('getStudentsForGrading', q);
     if (window.loadStudentsForGrading.token !== token) return;      // اختار صفاً آخر أثناء التحميل
     if (!r.success || !r.students || !r.students.length) { S = null; box.innerHTML = `<p class="empty-note">${esc(r.message || 'لا يوجد طلاب في هذا الصف.')}</p>`; return; }
     const set = r.settings || {};
@@ -255,10 +271,10 @@
   async function send() {
     const c = changes(); if (!c.list.length || c.bad.length) return;
     const b = $('#geSave'); b.disabled = true; b.textContent = 'جارِ الإرسال…';
-    const r = await callApi('submitGrades', { subject: S.q.subject, grades: c.list });
+    const r = await callApi('submitGrades', { subject: S.q.subject, grades: c.list, refresh: S.q });
     if (!r.success) { b.disabled = false; b.textContent = 'إعادة الإرسال'; say((r.message || 'تعذّر الإرسال.') + ' درجاتك محفوظة في هذا الجهاز.', true); return; }
     ls.del(S.key); say(r.message);
-    const y = window.scrollY; await window.loadStudentsForGrading(); window.scrollTo({ top: y });
+    const y = window.scrollY; await window.loadStudentsForGrading(r.fresh); window.scrollTo({ top: y });
   }
   window.submitGradesForReview = function (e) { if (e) e.preventDefault(); if (S) send(); };
   window.addEventListener('resize', () => { if (S && $('.ge') && !$('.ge').contains(document.activeElement)) { const t = S.tabs; shownCols(); if (t !== S.tabs) draw(); } });

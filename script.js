@@ -103,23 +103,80 @@ window.alert = function(message) {
 // ==========================================================
 //                   دالة مساعدة للتواصل مع API
 // ==========================================================
+// (سرعة) طلبات القراءة التي تخرج معاً تُجمع في مجموعات قليلة بدل طلب لكل واحدة.
+// كل مجموعة تقرأ أوراقاً مشتركة في الخادم، والمجموعات تخرج معاً (طلب واحد للكل أبطأ: يقرأ الأوراق بالتسلسل)
+const BATCH_GROUPS = [
+    ['getTeacherDashboard', 'getSchoolStructure', 'getMyFeatures', 'getSystemSettings', 'getUniqueClassesAndSubjects', 'getStudentDashboard'],
+    ['getPendingGrades', 'getPendingExamResults', 'getStudentsForGrading', 'getGradesReportBySection'],
+    ['getPendingAbsences', 'getPendingEvaluations', 'getMyGmail', 'getMyProfile'],
+    ['getPendingHomeworks', 'getPendingLibraryLinks', 'getTeacherSentHomework', 'getNotifications', 'getSmartTimetableVersions'],
+    ['getAllUsers', 'getAdminAnalytics', 'getAdminObjections', 'getTeacherObjections', 'getStudentObjections']
+];
+const BATCHABLE = new Map([].concat(...BATCH_GROUPS.map((g, i) => g.map(a => [a, i]))));
+let batchQueue = [];
+// بيانات الصفحة التي وصلت مع رد تسجيل الدخول: تُستعمل مرة واحدة ثم تُمسح
+const bootData = (() => {
+    try {
+        const b = JSON.parse(sessionStorage.getItem('boot') || 'null');
+        sessionStorage.removeItem('boot');
+        const u = JSON.parse(localStorage.getItem('userData') || 'null');
+        return b && u && b.token === u.token && Date.now() - b.at < 60000 ? b.data : {};
+    } catch (e) { return {}; }
+})();
+
+async function postApi(action, payload, userInfo, quiet) {
+    const ctrl = new AbortController();
+    const killer = setTimeout(() => ctrl.abort(), action === 'login' ? 25000 : 45000);
+    const res = await fetch(API_URL, {
+        signal: ctrl.signal,
+        method: 'POST',
+        cache: 'no-cache',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(quiet ? { action, quiet: true, payload, userInfo } : { action, payload, userInfo })
+    });
+    clearTimeout(killer);
+    if (!res.ok) throw new Error(`Server error: ${res.status}`);
+    return res.json();
+}
+
+function readApi(action, payload, userInfo, quiet) {
+    if (bootData[action] && !Object.keys(payload || {}).length) {
+        const r = bootData[action]; delete bootData[action];
+        return Promise.resolve(r);
+    }
+    return new Promise((ok, fail) => {
+        batchQueue.push({ action, payload: payload || {}, ok, fail, quiet: !!quiet });
+        if (batchQueue.length === 1) setTimeout(() => flushBatch(userInfo), 20);
+    });
+}
+
+function flushBatch(userInfo) {
+    const q = batchQueue; batchQueue = [];
+    BATCH_GROUPS.forEach((g, i) => { const part = q.filter(x => BATCHABLE.get(x.action) === i); if (part.length) sendBatch(part, userInfo); });
+}
+async function sendBatch(q, userInfo) {
+    const quiet = q.every(x => x.quiet);
+    const alone = x => postApi(x.action, x.payload, userInfo, x.quiet).then(x.ok, x.fail);
+    if (q.length === 1) return alone(q[0]);
+    const calls = [], at = {};
+    q.forEach(x => { x.key = x.action + JSON.stringify(x.payload); if (at[x.key] === undefined) { at[x.key] = calls.length; calls.push({ action: x.action, payload: x.payload }); } });
+    try {
+        const r = await postApi('batch', { calls }, userInfo, quiet);
+        if (r && r.success && Array.isArray(r.results)) q.forEach(x => x.ok(JSON.parse(JSON.stringify(r.results[at[x.key]]))));
+        else if (r && r.code === 'AUTH') q.forEach(x => x.ok(r));
+        else q.forEach(alone);      // خادم بنسخة أقدم: كل طلب وحده
+    } catch (e) { q.forEach(x => x.fail(e)); }
+}
+
+// قراءة مسبقة بصمت: لا شريط تحميل ولا رسائل خطأ
+window.prefetchApi = (action, payload) => readApi(action, payload, JSON.parse(localStorage.getItem('userData')), true).then(r => r && r.success ? r : null, () => null);
+
 async function callApi(action, payload = {}) {
     const userInfo = JSON.parse(localStorage.getItem('userData'));
     try {
         document.body.style.cursor = 'wait';
-        const ctrl = new AbortController();
-        const killer = setTimeout(() => ctrl.abort(), action === 'login' ? 25000 : 45000);
-        const res = await fetch(API_URL, {
-            signal: ctrl.signal,
-            method: 'POST',
-            cache: 'no-cache',
-            redirect: 'follow',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action, payload, userInfo })
-        });
-        clearTimeout(killer);
-        if (!res.ok) throw new Error(`Server error: ${res.status}`);
-        const result = await res.json();
+        const result = await (BATCHABLE.has(action) ? readApi : postApi)(action, payload, userInfo);
         // (جديد) الخادم يرفض الجلسات المنتهية؛ نعيد المستخدم لتسجيل الدخول
         if (result && result.code === 'AUTH' && action !== 'login') {
             localStorage.removeItem('userData');
@@ -196,14 +253,20 @@ function handleLoginPage() {
             const hashedPassword = await hashPassword(password);
             const plain = password.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
         const alt = plain !== password ? await hashPassword(plain) : '';
-        let result = await callApi('login', { email, password: hashedPassword, alt });
+        let result = await callApi('login', { email, password: hashedPassword, alt, boot: true });
         // البريد نفسه لأكثر من حساب: يختار صاحبه أي حساب يفتح
         if (result.success && result.choose) {
             const userId = await chooseAccount(result.choose, messageEl);
-            result = await callApi('login', { email, password: hashedPassword, alt, userId });
+            result = await callApi('login', { email, password: hashedPassword, alt, userId, boot: true });
         }
             if (result.success) {
                 localStorage.setItem('userData', JSON.stringify(result.user));
+                // بيانات الصفحة وصلت مع رد الدخول: تُفتح بلا طلب ثانٍ
+                try {
+                    const data = {};
+                    if (result.boot) result.boot.names.forEach((n, i) => { const r = result.boot.results[i]; if (r && r.success) data[n] = r; });
+                    sessionStorage.setItem('boot', JSON.stringify({ at: Date.now(), token: result.user.token, data }));
+                } catch (e) {}
                 const page = { 'إداري': 'AdminInterface.html', 'مدرس': 'TeacherInterface.html', 'طالب': 'StudentInterface.html', 'ولي أمر': 'StudentInterface.html' }[result.user.role];
                 if (page) { submitBtn.innerHTML = 'تم ✓ جارِ الفتح…'; window.location.href = page; return; }
                 setMsg('دور المستخدم غير معروف. راجع إدارة المدرسة.');
@@ -917,10 +980,12 @@ function handleTeacherPage() {
     const userData = setupCommonElements();
     if (!userData) return;
 
+    // (سرعة) الطلبان معاً، وليس الثاني بعد انتهاء الأول
+    const dashboard = callApi('getTeacherDashboard');
     callApi('getSchoolStructure').then(res => {
         if(res.success) window.academicStructure = res.structure;
         
-        callApi('getTeacherDashboard').then(result => {
+        dashboard.then(result => {
             if(result.success) {
                 const { announcements, canRecordAbsence, canUseMasterExcel, weeklySchedules } = result.data;
                 
@@ -1486,6 +1551,7 @@ function handleAdminPage() {
     document.getElementById('getSummaryBtn').addEventListener('click', getStudentEvaluationSummary);
     document.getElementById('sendSummaryToTelegramBtn').addEventListener('click', sendSummaryToTelegram);
     document.getElementById('getGradesReportBtn').addEventListener('click', getGradesReportBySection);
+    setupGradesReport();
     
     document.getElementById('loadUserBtn').addEventListener('click', loadUserForEditing);
     document.getElementById('closeModalBtn').addEventListener('click', closeUserModal);
@@ -1658,13 +1724,16 @@ async function handleApproval(sheetName, action, sendTelegram = false) {
         itemIds: itemIds,
         action: action, 
         sendTelegram: sendTelegram,
-        sheetName: sheetName 
+        sheetName: sheetName,
+        refresh: true       // القائمة الجديدة تصل مع الرد
     };
-    
+    const btns = document.querySelectorAll(`#controls-${sheetName.replace(/[_\.]/g, '-')} button`);
+    btns.forEach(b => { b.disabled = true; });      // حتى لا يُرسل مرتين
     const result = await callApi('handleApproval', payload);
+    btns.forEach(b => { b.disabled = false; });
     if (result.success) {
         alert(result.message);
-        if (sheetName === SHEETS.GRADES) loadPendingGrades();
+        if (sheetName === SHEETS.GRADES) loadPendingGrades(result.pending);
         else if (sheetName === SHEETS.ABSENCES) loadPendingAbsences();
         else if (sheetName === SHEETS.DAILY_EVALUATIONS) loadPendingEvaluations();
         else if (sheetName === SHEETS.HOMEWORK) loadPendingHomeworks();
@@ -1725,8 +1794,8 @@ function getApprovalControls(sheetName) {
     `;
 }
 
-async function loadPendingGrades() {
-    const result = await callApi('getPendingGrades');
+async function loadPendingGrades(ready) {
+    const result = ready && ready.success ? ready : await callApi('getPendingGrades');
     const container = document.getElementById('pendingGradesContainer');
     const sheetName = SHEETS.GRADES;
     const sheetId = sheetName.replace(/[_\.]/g, '-');
@@ -1916,112 +1985,139 @@ async function sendSummaryToTelegram() {
     }
 }
 
+// الدرجات المعتمدة للشعبة: الموافق عليها والمنشورة، مع حالة كل درجة وتحويلها
+let GR = null;          // آخر كشف محمّل
+const GR_PARTS = { Oral: 'شفوي', Written: 'تحريري' };
+
 async function getGradesReportBySection() {
     const studentClass = document.getElementById('reportClassSelect').value;
     const studentSection = document.getElementById('reportSectionSelect').value;
-    
-    if (!studentClass || !studentSection) {
-        return alert('الرجاء اختيار الصف والشعبة.');
-    }
+    if (!studentClass || !studentSection) return alert('الرجاء اختيار الصف والشعبة.');
+    if (!document.querySelector('.report-col-cb:checked')) return alert('يجب اختيار نوع درجة واحد على الأقل للعرض.');
 
-    const selectedTypes = Array.from(document.querySelectorAll('.report-col-cb:checked')).map(cb => cb.value);
-    if (selectedTypes.length === 0) return alert('يجب اختيار نوع درجة واحد على الأقل للعرض.');
-
-    Swal.fire({ title: 'جاري جلب وتحليل البيانات...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
-
-    const result = await callApi('getGradesReportBySection', { studentClass, studentSection });
     const container = document.getElementById('gradesReportContainer');
-    
-    if (result.success && result.report.length > 0) {
-        Swal.close();
-        
-        // جلب قائمة المواد الصحيحة من الهيكلية
-        let subjectsArray = [];
-        if (window.academicStructure && window.academicStructure.classSubjects && window.academicStructure.classSubjects[studentClass]) {
-            subjectsArray = window.academicStructure.classSubjects[studentClass];
-        } else {
-            const allSubj = new Set();
-            result.report.forEach(s => Object.keys(s.grades).forEach(subj => allSubj.add(subj)));
-            subjectsArray = Array.from(allSubj);
-        }
-
-        // فصل خيارات الحساب التراكمي (المجموع والمعدل) لتعرض في نهاية الجدول
-        const extraCalcTypes = selectedTypes.filter(t => t === 'Total_Effort' || t === 'Avg_Effort');
-        const coreGradeTypes = selectedTypes.filter(t => t !== 'Total_Effort' && t !== 'Avg_Effort');
-
-        let html = `<table class="data-table"><thead><tr><th>اسم الطالب</th>`;
-        
-        // هيدر المواد
-        subjectsArray.forEach(subject => {
-            html += `<th colspan="${coreGradeTypes.length}">${subject}</th>`;
-        });
-        
-        // هيدر الحسابات الإضافية في النهاية
-        if (extraCalcTypes.length > 0) {
-            html += `<th colspan="${extraCalcTypes.length}" style="background: #fff3cd; color: #856404;">النتائج السنوية التراكمية</th>`;
-        }
-        
-        html += `</tr><tr><th></th>`;
-        
-        // هيدر أنواع الدرجات لكل مادة
-        subjectsArray.forEach(() => {
-            coreGradeTypes.forEach(type => {
-                html += `<th style="font-size: 0.8em;">${ARABIC_GRADE_MAP[type] || type}</th>`;
-            });
-        });
-        
-        // هيدر أنواع الحسابات الإضافية
-        extraCalcTypes.forEach(type => {
-            const label = type === 'Total_Effort' ? 'مجموع السعي' : 'معدل السعي';
-            html += `<th style="background: #fff3cd; color: #856404;">${label}</th>`;
-        });
-
-        html += `</tr></thead><tbody>`;
-
-        result.report.forEach(student => {
-            html += `<tr><td style="font-weight:bold; position: sticky; right: 0; background: #fff; z-index: 1;">${H(student.studentName)}</td>`;
-            
-            let totalEffortSum = 0;
-            let subjectCount = 0;   // المواد التي لها سعي فقط
-
-            // عرض درجات المواد وحساب المجموع
-            subjectsArray.forEach(subject => {
-                const studentGrades = student.grades[subject] || {};
-                
-                // حساب السعي السنوي للمجموع (إذا لم يوجد لا يدخل في المعدل)
-                const effortVal = parseFloat(studentGrades['Yearly_Effort']);
-                if (!isNaN(effortVal)) { totalEffortSum += effortVal; subjectCount++; }
-
-                coreGradeTypes.forEach(type => {
-                    const val = studentGrades[type];
-                    const style = (type.includes('Avg') || type.includes('Result') || type.includes('Effort')) ? 'style="background:#eafaf1; font-weight:bold;"' : '';
-                    html += `<td ${style}>${val !== undefined && val !== '' ? H(val) : '—'}</td>`;
-                });
-            });
-
-            // عرض أعمدة المجموع والمعدل في نهاية الصف
-            extraCalcTypes.forEach(type => {
-                if (type === 'Total_Effort') {
-                    html += `<td style="background: #fff3cd; font-weight: bold; color: #d63384;">${totalEffortSum.toFixed(1)}</td>`;
-                } else if (type === 'Avg_Effort') {
-                    const avg = subjectCount > 0 ? (totalEffortSum / subjectCount).toFixed(2) : '—';
-                    html += `<td style="background: #fff3cd; font-weight: bold; color: #d63384;">${avg}</td>`;
-                }
-            });
-
-            html += `</tr>`;
-        });
-        
-        html += '</tbody></table>';
-        container.innerHTML = html;
-    } else {
-        Swal.close();
-        container.innerHTML = '<p style="color:#888;">لا توجد درجات معتمدة لعرضها.</p>';
+    container.innerHTML = '<p class="empty-note">جارِ تحميل الدرجات…</p>';
+    const result = await callApi('getGradesReportBySection', { studentClass, studentSection, withStatus: true });
+    GR = null;
+    if (!result.success || !result.report.length) {
+        container.innerHTML = `<p class="empty-note">${result.success ? 'لا توجد درجات موافق عليها أو منشورة لهذه الشعبة.' : H(result.message || 'تعذّر تحميل الدرجات.')}</p>`;
+        return;
     }
+    GR = { cls: studentClass, report: result.report, picked: new Set() };
+    drawGradesReport();
+}
+
+function drawGradesReport() {
+    if (!GR) return;
+    const container = document.getElementById('gradesReportContainer');
+    const types = Array.from(document.querySelectorAll('.report-col-cb:checked')).map(cb => cb.value);
+    const extra = types.filter(t => t === 'Total_Effort' || t === 'Avg_Effort');
+    const parts = Array.from(document.querySelectorAll('.report-part-cb:checked')).map(cb => cb.value);
+    // الشفوي والتحريري (إن اختارهما المدير) قبل درجة شهرهما
+    const cols = [].concat(...types.filter(t => extra.indexOf(t) < 0).map(t => /_Month\d$/.test(t) ? parts.map(p => ({ type: t + '_' + p, main: t, part: p })).concat({ type: t, main: t }) : [{ type: t, main: t }]));
+    const map = window.academicStructure && window.academicStructure.classSubjects && window.academicStructure.classSubjects[GR.cls];
+    const subjects = map && map.length ? map : Array.from(new Set([].concat(...GR.report.map(s => Object.keys(s.grades)))));
+    if (!cols.length && !extra.length) { container.innerHTML = '<p class="empty-note">اختر عموداً واحداً على الأقل.</p>'; return; }
+
+    GR.cells = [];
+    const count = { 'منشور': 0, 'موافق عليه': 0 }, live = new Set();
+    const body = GR.report.map((st, r) => {
+        let sum = 0, n = 0;
+        const tds = subjects.map((subject, si) => {
+            const g = st.grades[subject] || {}, state = (st.status || {})[subject] || {};
+            const y = parseFloat(g.Yearly_Effort);
+            if (!isNaN(y)) { sum += y; n++; }
+            return cols.map((c, ci) => {
+                const v = g[c.type], first = ci === 0 ? ' gr-first' : '';
+                if (v === undefined || v === '') return `<td class="gr-none${first}">—</td>`;
+                const pub = (state[c.type] || 'منشور') === 'منشور';
+                const chip = `<span class="st-chip ${pub ? 'ok' : 'warn'}">${pub ? 'منشور' : 'موافق عليه'}</span>`;
+                if (c.part) return `<td class="gr-part${first}"><b>${H(v)}</b>${chip}</td>`;
+                count[pub ? 'منشور' : 'موافق عليه']++;
+                const key = st.studentId + '|' + subject + '|' + c.type, on = GR.picked.has(key);
+                live.add(key);
+                GR.cells.push({ key, studentId: st.studentId, subject, type: c.type, row: r, col: si + '-' + ci });
+                return `<td class="${first}"><button type="button" class="gr-cell${on ? ' on' : ''}" data-i="${GR.cells.length - 1}" aria-pressed="${on}"><b>${H(v)}</b>${chip}</button></td>`;
+            }).join('');
+        }).join('');
+        const ex = extra.map(t => `<td class="gr-sum">${t === 'Total_Effort' ? sum.toFixed(1) : n ? (sum / n).toFixed(2) : '—'}</td>`).join('');
+        return `<tr><th scope="row" class="gr-name"><button type="button" data-row="${r}" title="تحديد درجات الطالب">${H(st.studentName)}</button></th>${tds}${ex}</tr>`;
+    }).join('');
+    GR.picked.forEach(k => { if (!live.has(k)) GR.picked.delete(k); });      // عمود أُخفي: لا يبقى محدداً
+
+    container.innerHTML = `
+        <p class="muted">منشور: <b>${count['منشور']}</b> (يراها الطالب) · موافق عليه: <b>${count['موافق عليه']}</b> (لا يراها الطالب). اضغط الدرجة أو اسم الطالب أو عنوان العمود للتحديد، ثم اختر الحالة.</p>
+        <div class="gr-bar">
+            <b id="grCount" aria-live="polite"></b>
+            <button type="button" class="ge-chip" data-pick="all">تحديد الكل</button>
+            <button type="button" class="ge-chip" data-pick="none">إلغاء التحديد</button>
+            <button type="button" class="button btn-publish" data-to="منشور">تحويل إلى «منشور»</button>
+            <button type="button" class="button gr-hold" data-to="موافق عليه">تحويل إلى «موافق عليه»</button>
+        </div>
+        <div class="table-responsive gr-wrap"><table class="data-table gr-table"><thead>
+            <tr><th rowspan="2" class="gr-name">اسم الطالب</th>${cols.length ? subjects.map(s => `<th colspan="${cols.length}" class="gr-first">${H(s)}</th>`).join('') : ''}${extra.length ? `<th colspan="${extra.length}" class="gr-sum">المجموع</th>` : ''}</tr>
+            <tr>${subjects.map((s, si) => cols.map((c, ci) => { const m = ARABIC_GRADE_MAP[c.main] || c.main; return `<th class="${ci === 0 ? 'gr-first' : ''}">${c.part ? GR_PARTS[c.part] + '<small>' + m + '</small>' : `<button type="button" data-col="${si}-${ci}" title="تحديد العمود">${m}</button>`}</th>`; }).join('')).join('')}${extra.map(t => `<th class="gr-sum">${t === 'Total_Effort' ? 'مجموع السعي' : 'معدل السعي'}</th>`).join('')}</tr>
+        </thead><tbody>${body}</tbody></table></div>`;
+    paintPicked();
+}
+
+function paintPicked() {
+    const box = document.getElementById('gradesReportContainer');
+    box.querySelectorAll('.gr-cell').forEach(b => { const on = GR.picked.has(GR.cells[+b.dataset.i].key); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    document.getElementById('grCount').textContent = GR.picked.size ? 'المحدد: ' + GR.picked.size : 'لم تحدد درجات';
+    box.querySelectorAll('[data-to]').forEach(b => { b.disabled = !GR.picked.size; });
+}
+
+async function gradesReportClick(e) {
+    const b = e.target.closest('button');
+    if (!b || !GR || !GR.cells) return;
+    const d = b.dataset;
+    if (d.to) return changeGradesStatus(d.to);
+    const list = d.i !== undefined ? [GR.cells[+d.i]] : d.row !== undefined ? GR.cells.filter(c => c.row === +d.row) : d.col !== undefined ? GR.cells.filter(c => c.col === d.col) : d.pick === 'all' ? GR.cells : null;
+    if (d.pick === 'none') GR.picked.clear();
+    else if (list) {
+        // كلها محددة أصلاً: الضغط يلغي تحديدها
+        const off = d.pick !== 'all' && list.every(c => GR.picked.has(c.key));
+        list.forEach(c => off ? GR.picked.delete(c.key) : GR.picked.add(c.key));
+    }
+    paintPicked();
+}
+
+async function changeGradesStatus(to) {
+    const cur = GR, items = cur.cells.filter(c => cur.picked.has(c.key)).map(c => ({ studentId: c.studentId, subject: c.subject, type: c.type }));
+    if (!items.length) return;
+    const pub = to === 'منشور';
+    const ask = await Swal.fire({
+        title: pub ? 'نشر الدرجات؟' : 'إخفاء الدرجات عن الطلاب؟',
+        text: pub ? `${items.length} درجة ستظهر للطلاب وأولياء أمورهم، ويصلهم إشعار.` : `${items.length} درجة تبقى محفوظة عند الإدارة ولا يراها الطلاب.`,
+        icon: 'question', showCancelButton: true, confirmButtonText: pub ? 'نعم، انشر' : 'نعم، حوّل', cancelButtonText: 'إلغاء'
+    });
+    if (!ask.isConfirmed) return;
+    document.querySelectorAll('#gradesReportContainer [data-to]').forEach(b => { b.disabled = true; });
+    const r = await callApi('setGradesStatus', { items, status: to });
+    if (GR !== cur) return;
+    if (!r.success) { paintPicked(); return; }
+    alert(r.message);
+    items.forEach(x => {
+        const st = cur.report.find(s => s.studentId === x.studentId).status[x.subject];
+        [x.type, x.type + '_Oral', x.type + '_Written'].forEach(t => { if (st[t]) st[t] = to; });
+    });
+    cur.picked.clear();
+    drawGradesReport();
+}
+
+function setupGradesReport() {
+    document.getElementById('gradesReportContainer').addEventListener('click', gradesReportClick);
+    document.querySelectorAll('.report-part-cb').forEach(cb => {
+        try { cb.checked = localStorage.getItem('report' + cb.value) === '1'; } catch (e) {}
+        cb.addEventListener('change', () => { try { localStorage.setItem('report' + cb.value, cb.checked ? '1' : '0'); } catch (e) {} });
+    });
+    document.getElementById('reportTypesContainer').addEventListener('change', drawGradesReport);
 }
 // (جديد) دالة التحديد/إلغاء التحديد للكل في التقارير
 function toggleAllReportCols(status) {
     document.querySelectorAll('.report-col-cb').forEach(cb => cb.checked = status);
+    drawGradesReport();
 }
 
 async function loadSubmissionStatusReport(sheetName, containerId) {

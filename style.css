@@ -704,3 +704,24 @@ input.ge-in.bad{background:var(--bad-soft);border-color:var(--bad)!important;col
 .split-set{border:1px solid var(--line);border-radius:var(--r);background:var(--teal-soft);margin-bottom:14px;padding:12px 14px}
 .split-set .setting-item{border:0;padding:0;margin:0;background:none}
 .split-set p{margin:8px 0 0}
+
+/* ---- كشف الدرجات المعتمدة: الحالة بجانب الدرجة ---- */
+.gr-bar{position:sticky;top:0;z-index:4;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 0;background:var(--surface)}
+.gr-bar b{min-width:7.5rem}
+.gr-bar .button{min-height:38px;margin:0}
+.gr-bar .button:disabled{opacity:.45;cursor:default}
+.gr-bar .gr-hold{background:var(--warn-soft)!important;color:var(--warn)!important;border:1px solid var(--warn)!important}
+.gr-wrap{max-height:70vh;overflow:auto}
+.gr-table th,.gr-table td{padding:4px 6px;text-align:center;white-space:nowrap}
+.gr-table th small{display:block;font-weight:400}
+.gr-table .gr-first{border-inline-start:2px solid var(--line)}
+.gr-table .gr-name{position:sticky;inset-inline-start:0;z-index:2;background:var(--surface);text-align:start}
+.gr-table .gr-name button,.gr-table thead button{font:inherit;color:inherit;background:none;border:0;padding:6px 2px;cursor:pointer;text-align:inherit}
+.gr-table .gr-name button:hover,.gr-table thead button:hover{text-decoration:underline}
+.gr-cell{font:inherit;color:inherit;display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-height:36px;padding:2px 6px;background:none;border:1px solid transparent;border-radius:8px;cursor:pointer}
+.gr-cell:hover{border-color:var(--line)}
+.gr-cell.on{border-color:var(--teal);background:var(--teal-soft);box-shadow:inset 0 0 0 1px var(--teal)}
+.gr-part b{font-weight:400;margin-inline-end:6px}
+.gr-none{color:var(--muted)}
+.gr-sum{font-weight:600;background:var(--sunk)}
+.gr-opt{font-weight:600}
